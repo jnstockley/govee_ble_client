@@ -81,6 +81,17 @@ In the fifth capture, each of the four selections starts with a phone-to-light
 acknowledgements. This establishes the direction of the captured preset data.
 Whether another controller query can enumerate presets remains unknown.
 
+The sixth capture compares reconnecting with and without Internet access
+after a preset was created on another phone. The user reported that
+`Testing` appeared only after Wi-Fi was enabled. Both encrypted BLE sessions
+reported the same active DIY code (27). All five `AA A3` replies were
+zero-filled, and neither session included a preset list or a DIY upload.
+The active code alone does not identify `Testing`. The Bluetooth trace
+does not show the Wi-Fi request. The app library is consistent with an
+account sync, followed by local BLE playback when a preset is selected.
+The `govee-ble-local` source identifies `AA A3` as the gradual-transition
+flag query.
+
 Govee documents scenes, DIY creation, scheduling, and DreamView for the
 H702A family. Its manual also documents phone pairing and Matter setup.
 The app review shows the timer and two microphone sources. The protocol

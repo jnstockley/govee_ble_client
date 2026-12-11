@@ -264,6 +264,33 @@ After an uncertain command, reconnect the caller-owned GATT link before
 starting a new H702A session. Callers can observe `state` without consuming
 the client's replies. No command is replayed automatically.
 
+## Optional H702A cloud DIY catalog
+
+Call `fetch_h702a_diy_scenes(device_id, *, api_key=None, account_token=None,
+client_id=None, timeout=10.0)` when the application loads or refreshes its DIY
+list. Supply the Govee account device ID, since the BLE address can be a
+different identifier on some hosts. The function returns an ordered tuple of
+`H702ACloudDiyScene` records. It returns `None` and performs no network I/O
+when both credentials are omitted or blank. An empty tuple means Govee returned
+a catalog with no scenes.
+
+- A Developer API key reads the published names and cloud IDs.
+  [Govee DIY Scene API](https://developer.govee.com/reference/get-light-scene)
+- A Govee Home account access token reads the app's catalog and retains the
+  group, app DIY code, and animation fields when Govee supplies them. Pass the
+  token's matching `client_id` if available. The account route takes precedence
+  if both credentials are supplied.
+  [Account DIY request and response parser](https://github.com/lasswellt/govee-homeassistant/blob/main/custom_components/govee/api/auth.py)
+
+The account API stores animations in `effect_str` or `opcode_base64`. Those
+fields are preserved as returned. Conversion from an H702A account response to
+`H702ADiyEffect` still needs verification. BLE playback uses captured,
+caller-supplied `H702ADiyEffect` values.
+
+The cloud call runs separately from BLE discovery and connection setup.
+`H702ADiySyncError` reports a rejected or malformed reply, and the overall
+deadline raises `TimeoutError`.
+
 ## Raw encrypted transport and framing
 
 `GoveeAesRc4V1(connection, *, write_uuid, notify_uuid,

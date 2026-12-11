@@ -1,6 +1,6 @@
 [project]
 name = "govee-ble-client"
-version = "0.1.0"
+version = "0.2.0b1"
 description = "Async Bluetooth Low Energy discovery and protocol primitives for Govee devices"
 readme = "README.md"
 requires-python = ">=3.11"

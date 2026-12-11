@@ -25,8 +25,8 @@ This library provides reusable asynchronous BLE discovery and GATT transport, sh
 - **Firmware checked:** BLE firmware 01.02.17 on the supplied H702A.
 - **Verified with fresh BLE readback:** Power and brightness, two whole-string
   RGB values, the tint written for 3400 K and 4000 K, Rainbow and Joyful
-  selection, Rhythm and Sway mode selection, and playback of the two captured
-  DIY presets. The verifier checks restoration of the original reported power,
+  selection, Rhythm and Sway mode selection, and playback of four captured
+  DIY presets from a local catalog. The verifier checks restoration of the original reported power,
   brightness, saved solid color, and active effect.
 - **Additional live checks on 01.02.17:** Selected-bulb RGB and brightness
   preserved neighboring bulb values. Wave activated and reported its scene
@@ -39,9 +39,14 @@ This library provides reusable asynchronous BLE discovery and GATT transport, sh
   and saved bulb records verified after reconnecting.
 - **Remaining scope:** The controller reports white-temperature tint as RGB and
   reports Wave's scene code without its speed index. Other scene speed layouts,
-  additional music controls and visual audio response, DIY saving and retrieval,
+  additional music controls and visual audio response,
   DreamView, and settings beyond power memory need separate evidence. Sibling
   models still need their own verification.
+- [ ] Revisit loading custom DIY presets from the H702A over BLE at connection
+  time. Look for a controller query that returns the inventory, including
+  names and animation data. The captures show the active preset code in status
+  and the app uploading each selected preset. See the
+  [H702A capture audit](PROTOCOL_EVIDENCE.md#h702a-outdoor-string-lights).
 
 ### H7102 Tower Fan
 

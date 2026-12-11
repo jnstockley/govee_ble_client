@@ -47,6 +47,36 @@ any test command is sent. The settings-page capture ends with `AA 41`
 and a response containing `02`; an isolated settings change is still needed
 to confirm its meaning.
 
+### Govee Home feature coverage
+
+| App feature | H702A library status and next evidence |
+| --- | --- |
+| Power, brightness, whole-string RGB and white temperature | Live-verified. Firmware reported the RGB tint for white-temperature writes. |
+| Per-bulb color and brightness | The captured A5 records provide ordered saved bulb colors and brightness. A partial mask still needs a labelled app capture or a live comparison showing that adjacent bulbs retain their saved values. |
+| Built-in scenes | Rainbow and Joyful passed live. The upstream scene encoder chooses the A3 upload from scene type and the device's supported protocols. A populated catalog version 0 scene such as Wave still needs a H702A capture or controlled playback verification. Adjustable scene speed needs an isolated change. |
+| Music | Rhythm and Sway selection passed live at the captured parameters. Sensitivity, other effects, microphone source, and phone audio streaming require additional app evidence. |
+| DIY and snapshots | Saved-effect playback passed for two imported effects. Creating and editing effects, retrieving personal presets, and any app or account workflow need separate evidence. |
+| Timers | Startup contains the all-slots record with four time pairs and raw flags. A labelled timer add and remove can establish write bytes and how enabled, repeat, and on/off are encoded. |
+| Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. Upstream identifies this record shape as power memory. Toggle the corresponding app option to map its labels and verify writing. |
+| DreamView, provisioning, Matter, app automations | Govee advertises features beyond single-device lighting control. Identify which actions require a phone, other devices, a network, or an account before designing library support. Preserve local BLE for basic control. |
+
+Govee documents scenes, DIY creation, scheduling, and DreamView for the
+H702A family. Its manual also documents phone pairing and Matter setup.
+The app review shows the timer and two microphone sources. The protocol
+reference describes an account-derived Part layout for this model family
+and is a starting point for interpreting the raw records.
+
+- [Govee H702A product page](https://us.govee.com/products/govee-outdoor-s14-bulb-string-lights-2)
+- [Govee H702A manual](https://govee-oss-public.oss-us-east-1.aliyuncs.com/prod/permanent-directory/skuDescriptionFile/H702A.pdf)
+- [Review with Govee Home screenshots](https://techbit.pt/en/govee-smart-outdoor-s14-bulb-string-lights-2-review/)
+- [govee-ble-local protocol reference](https://pypi.org/project/govee-ble-local/)
+- [govee-ble-local model notes](https://data.safetycli.com/packages/pypi/govee-ble-local/changelog?page=1)
+
+Run `PYTHONPATH=src python examples/verify_h702a_ble.py --check-readbacks` to
+check the new records over BLE without changing a setting. The bulb records,
+timer layout, and settings query were checked offline against the existing
+capture. A fresh hardware run for these API additions is pending.
+
 ## H7126 air purifier
 
 The H7126 manual describes Bluetooth as part of Govee Home app pairing and

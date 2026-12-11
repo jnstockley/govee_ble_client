@@ -138,6 +138,24 @@ class H702AProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class H702ABulbState:
+    """One saved color record in the controller's bulb order."""
+
+    rgb: tuple[int, int, int]
+    brightness_percent: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class H702ATimerSlot:
+    """One timer record in slot order, with the raw flags and repeat mask."""
+
+    hour: int
+    minute: int
+    flags: int
+    repeat_mask: int
+
+
+@dataclass(frozen=True, slots=True)
 class H702AState:
     """Latest observed H702A values. Missing fields have no observation."""
 
@@ -150,6 +168,8 @@ class H702AState:
     mode_code: int | None = None
     effect_code: int | None = None
     firmware_version: str | None = None
+    bulbs: tuple[H702ABulbState, ...] | None = None
+    timer_slots: tuple[H702ATimerSlot, ...] | None = None
 
 
 class H702AClient:
@@ -234,6 +254,15 @@ class H702AClient:
             timeout,
         )
         return frame[2] == 1
+
+    async def read_power_memory_mode(self, *, timeout: float = 5.0) -> int:
+        """Read the raw mode code from the settings page's power-memory record."""
+        frame = await self._exchange(
+            build_query_packet(0x41),
+            lambda reply: reply.startswith(b"\xaa\x41\x02"),
+            timeout,
+        )
+        return frame[3]
 
     async def set_power(self, enabled: bool, *, timeout: float = 5.0) -> None:
         """Set whole-string power and wait for the command acknowledgement."""
@@ -508,7 +537,8 @@ class _StatusBurst:
         brightness = state.brightness_percent
         firmware = state.firmware_version
         mode = b""
-        sections: dict[int, tuple[bytes, ...]] = {}
+        timer_slots = None
+        sections: dict[int, tuple[H702ABulbState, ...]] = {}
         while offset < len(self._body):
             if offset + 2 > len(self._body):
                 raise ValueError("truncated H702A status field header")
@@ -526,19 +556,33 @@ class _StatusBurst:
                 mode = bytes(value)
             elif tag == 0x07 and len(value) == 17 and value[0] == 0x10:
                 firmware = ".".join(f"{part:02d}" for part in value[9:12])
-            elif tag == 0xA5 and len(value) > 1 and (len(value) - 1) % 4 == 0:
-                sections[value[0]] = tuple(
-                    bytes(value[index + 1 : index + 4])
-                    for index in range(1, len(value), 4)
+            elif tag == 0x23 and len(value) == 17 and value[0] == 0xFF:
+                timer_slots = tuple(
+                    H702ATimerSlot(hour, minute, flags, repeat)
+                    for flags, hour, minute, repeat in zip(
+                        value[1::4], value[2::4], value[3::4], value[4::4], strict=True
+                    )
                 )
+            elif tag == 0xA5 and len(value) > 1 and (len(value) - 1) % 4 == 0:
+                records = []
+                for index in range(1, len(value), 4):
+                    level, red, green, blue = value[index : index + 4]
+                    records.append(
+                        H702ABulbState(
+                            (red, green, blue), level if level <= 100 else None
+                        )
+                    )
+                sections[value[0]] = tuple(records)
 
         mode_code = mode[0] if mode else None
         effect_code = None
-        stored_rgb = (
-            self._uniform_rgb(sections, state.bulb_count)
+        bulbs = (
+            self._ordered_bulbs(sections, state.bulb_count)
             if state.bulb_count is not None
             else None
         )
+        colors = {record.rgb for record in bulbs} if bulbs else set()
+        stored_rgb = colors.pop() if len(colors) == 1 else None
         if mode_code in (0x04, 0x0A) and len(mode) >= 3:
             effect_code = int.from_bytes(mode[1:3], "little")
         elif mode_code == 0x13 and len(mode) >= 2:
@@ -553,20 +597,19 @@ class _StatusBurst:
             stored_rgb=stored_rgb,
             color_temperature_kelvin=None,
             firmware_version=firmware,
+            bulbs=bulbs,
+            timer_slots=timer_slots,
         )
 
     @staticmethod
-    def _uniform_rgb(
-        sections: dict[int, tuple[bytes, ...]], count: int
-    ) -> tuple[int, int, int] | None:
-        colors: list[bytes] = []
+    def _ordered_bulbs(
+        sections: dict[int, tuple[H702ABulbState, ...]], count: int
+    ) -> tuple[H702ABulbState, ...] | None:
+        bulbs: list[H702ABulbState] = []
         for group in range(1, (count + 3) // 4 + 1):
-            expected = min(4, count - len(colors))
+            expected = min(4, count - len(bulbs))
             records = sections.get(group, ())
             if len(records) < expected:
                 return None
-            colors.extend(records[:expected])
-        if len(set(colors)) != 1:
-            return None
-        red, green, blue = colors[0]
-        return red, green, blue
+            bulbs.extend(records[:expected])
+        return tuple(bulbs)

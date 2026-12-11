@@ -209,6 +209,7 @@ The client owns the encrypted subscription and has one internal receiver.
 | --- | --- |
 | `read_power(*, timeout=5.0)` | Request and return observed power |
 | `read_state(*, timeout=5.0)` | Read live bulb count and return a snapshot of reported status |
+| `read_power_memory_mode(*, timeout=5.0)` | Read the raw settings-page mode code |
 | `set_power(enabled, *, timeout=5.0)` | Send an on/off write and wait for acknowledgement |
 | `set_brightness(percent, *, timeout=5.0)` | Set a whole-string percentage from 1 to 100 |
 | `set_rgb(red, green, blue, *, timeout=5.0)` | Set whole-string RGB using channels from 0 to 255 |
@@ -220,7 +221,12 @@ The client owns the encrypted subscription and has one internal receiver.
 `H702AState` is immutable. It can report power, brightness, bulb count,
 firmware version, mode and effect codes, and a uniform RGB observation in
 solid color mode. `stored_rgb` can expose the remembered solid color while an
-effect is active. The tested firmware reports the RGB tint for white
+effect is active. `bulbs` contains an ordered tuple of `H702ABulbState` color
+and brightness records when all reported bulbs are accounted for. In a
+scene, music mode, or DIY effect these are the saved values rather than
+instantaneous emitted colors. `timer_slots` contains four `H702ATimerSlot`
+records when the status response includes the all-slots record. Timer flag
+and repeat-mask interpretations need labelled app changes. The tested firmware reports the RGB tint for white
 temperature. `color_temperature_kelvin` stays unknown when the reply carries
 only the tint. The client never turns an acknowledgement into observed state.
 

@@ -199,3 +199,28 @@ def test_verifier_never_repeats_write_after_timeout(fake_h702a, run_async):
         run_async(verify_h702a_ble._write(device, uncertain_write))
     assert attempts == 1
     assert len(links) == 1
+
+
+def test_extended_readback_check_treats_power_memory_zero_as_a_value(
+    fake_h702a, run_async, monkeypatch
+):
+    from examples.verify_h702a_ble import H702AClient
+    from govee_ble_client import H702ABulbState, H702ATimerSlot
+
+    device, state, writes, _ = fake_h702a
+    state.bulbs = (H702ABulbState((1, 2, 3), 100),) * 15
+    state.timer_slots = (H702ATimerSlot(0, 0, 0, 128),) * 4
+
+    async def read_memory(_):
+        return 0
+
+    monkeypatch.setattr(
+        H702AClient, "read_power_memory_mode", read_memory, raising=False
+    )
+
+    assert run_async(verify_h702a_ble.check_readbacks(device)) == {
+        "bulb records": True,
+        "timer slots": True,
+        "power memory record": True,
+    }
+    assert writes == []

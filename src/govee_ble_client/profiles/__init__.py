@@ -5,7 +5,7 @@ H5179/H7126 are stateless profiles; H7102Client owns an encrypted notification
 session and merges state only when the app calls receive().
 """
 
-from .h702a import H702AClient, H702AProfile, H702AState
+from .h702a import H702ABulbState, H702AClient, H702AProfile, H702AState, H702ATimerSlot
 from .h702a_effects import (
     H702ADiyEffect,
     H702AMusicMode,
@@ -31,12 +31,14 @@ from .h7126 import (
 )
 
 __all__ = [
+    "H702ABulbState",
     "H702AClient",
     "H702ADiyEffect",
     "H702AMusicMode",
     "H702AProfile",
     "H702AScene",
     "H702AState",
+    "H702ATimerSlot",
     "H5179Notification",
     "H5179Profile",
     "H7102Client",

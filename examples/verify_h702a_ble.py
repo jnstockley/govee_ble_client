@@ -52,6 +52,20 @@ async def inspect(device: DiscoveredDevice) -> H702AState:
         return await light.read_state()
 
 
+async def check_readbacks(device: DiscoveredDevice) -> dict[str, bool]:
+    """Check reported bulb, timer, and power-memory records without changing settings."""
+    async with _light(device) as light:
+        state = await light.read_state()
+        await light.read_power_memory_mode()
+    return {
+        "bulb records": state.bulbs is not None
+        and len(state.bulbs) == state.bulb_count
+        and all(bulb.brightness_percent is not None for bulb in state.bulbs),
+        "timer slots": state.timer_slots is not None and len(state.timer_slots) == 4,
+        "power memory record": True,
+    }
+
+
 async def _write(
     device: DiscoveredDevice, operation: Callable[[H702AClient], Awaitable[None]]
 ) -> None:
@@ -237,6 +251,11 @@ async def _run(args: argparse.Namespace) -> int:
             f"Expected one matching H702A, found {len(devices)}. Select with --address."
         )
         return 2
+    if args.check_readbacks:
+        report = await check_readbacks(devices[0])
+        for record, passed in report.items():
+            print(f"{record}: {'pass' if passed else 'fail'}")
+        return 0 if all(report.values()) else 1
     if args.effects or args.exercise:
         firmware = args.firmware or (await inspect(devices[0])).firmware_version
         if firmware:
@@ -284,6 +303,11 @@ def main() -> int:
         "--diy-file", type=Path, help="Local JSON array of code and Base64 parameters."
     )
     acceptance = parser.add_mutually_exclusive_group()
+    acceptance.add_argument(
+        "--check-readbacks",
+        action="store_true",
+        help="Check bulb records, timer slots, and power-memory readback without changing settings.",
+    )
     acceptance.add_argument(
         "--effects",
         action="store_true",

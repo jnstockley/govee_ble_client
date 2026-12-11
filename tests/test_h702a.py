@@ -649,3 +649,83 @@ def test_early_activation_ack_cannot_complete_scene(encrypted_session, run_async
         connection.lose_link()
 
     run_async(check())
+
+
+@pytest.mark.parametrize("second_group", [True, False])
+def test_bulb_readback_preserves_mixed_colors_and_brightness(second_group):
+    from govee_ble_client import build_packet
+    from govee_ble_client.profiles.h702a import H702AState, _StatusBurst
+
+    # Firmware supplies four records per group and may pad the last group.
+    body = bytes.fromhex("05030aec00 a5110164ff0000320000ff0000ff0011000000")
+    if second_group:
+        body += bytes.fromhex("a5110264010203000000000000000000000000")
+    num_frames = 1 + (len(body) - 12 + 16) // 17
+    final_size = len(body) - 12 - (num_frames - 2) * 17
+    frames = [
+        build_packet(0xAC, 0, bytes((num_frames, 0, final_size, 3, 0)) + body[:12])
+    ]
+    for index, offset in enumerate(range(12, len(body), 17), start=1):
+        frames.append(
+            build_packet(
+                0xAC,
+                0xFF if index == num_frames - 1 else index,
+                body[offset : offset + 17],
+            )
+        )
+
+    status = _StatusBurst()
+    assert [status.feed(frame) for frame in frames] == [False] * (num_frames - 1) + [
+        True
+    ]
+    state = status.update(H702AState(bulb_count=5))
+    assert state.mode_code == 0x0A
+    assert state.rgb is None
+    assert state.stored_rgb is None
+    if second_group:
+        assert [(bulb.rgb, bulb.brightness_percent) for bulb in state.bulbs] == [
+            ((255, 0, 0), 100),
+            ((0, 0, 255), 50),
+            ((0, 255, 0), 0),
+            ((0, 0, 0), 17),
+            ((1, 2, 3), 100),
+        ]
+    else:
+        assert state.bulbs is None
+
+
+def test_reads_captured_timer_slot_records_without_assuming_flag_meaning():
+    from govee_ble_client import build_packet
+    from govee_ble_client.profiles.h702a import H702AState, _StatusBurst
+
+    data = bytes.fromhex("2311ff00000080000000800000008000000080")
+    burst = _StatusBurst()
+    assert not burst.feed(build_packet(0xAC, 0, b"\x02\x00\x07\x03\x00" + data[:12]))
+    assert burst.feed(build_packet(0xAC, 0xFF, data[12:]))
+    assert [
+        (slot.hour, slot.minute, slot.flags, slot.repeat_mask)
+        for slot in burst.update(H702AState()).timer_slots
+    ] == [
+        (0, 0, 0, 0x80),
+        (0, 0, 0, 0x80),
+        (0, 0, 0, 0x80),
+        (0, 0, 0, 0x80),
+    ]
+
+
+def test_power_memory_matches_settings_record_subtype(encrypted_session, run_async):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            assert request == bytes.fromhex("aa410000000000000000000000000000000000eb")
+            transport.replies.put_nowait(build_packet(0xAA, 0x41, b"\x01\x03"))
+            transport.replies.put_nowait(build_packet(0xAA, 0x41, b"\x02\x00"))
+
+        connection.on_write = reply
+        async with light:
+            assert await light.read_power_memory_mode() == 0
+
+    run_async(check())

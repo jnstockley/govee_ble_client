@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from base64 import b64decode
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from ..exceptions import UnsupportedDeviceError
@@ -33,8 +33,31 @@ class H702AScene:
         if not isinstance(self.parameters, bytes):
             raise TypeError("H702A scene parameters must be bytes")
 
+    def with_speed(self, step: int) -> H702AScene:
+        """Return Wave with app speed index 0, 1 (catalog default), or 2."""
+        if type(step) is not int or not 0 <= step <= 2:
+            raise ValueError("H702A scene speed step must be 0, 1, or 2")
+        offsets = (50, 77, 104)
+        speeds = ((242, 242, 244), (249, 249, 252), (252, 252, 255))
+        page_markers = (b"\xff\xff\x16\x00", b"\xff\xff\x12\x00", b"\xff\xff\x16\x00")
+        parameters = self.parameters
+        if (
+            (self.code, self.command_version, self.scene_type) != (14074, 0, 2)
+            or len(parameters) != 109
+            or any(
+                parameters[offset - 4 : offset] != marker
+                for offset, marker in zip(offsets, page_markers, strict=True)
+            )
+            or tuple(parameters[offset] for offset in offsets) not in speeds
+        ):
+            raise UnsupportedDeviceError("Scene speed is verified only for H702A Wave")
+        updated = bytearray(parameters)
+        for offset, value in zip(offsets, speeds[step], strict=True):
+            updated[offset] = value
+        return replace(self, parameters=bytes(updated))
+
     def frames(self) -> tuple[bytes, ...]:
-        """Construct the verified single-command or version 1 scene sequence."""
+        """Construct the single-command or parameter upload sequence."""
         activation = build_command_packet(
             0x05, b"\x04" + self.code.to_bytes(2, "little")
         )

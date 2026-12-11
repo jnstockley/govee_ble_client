@@ -349,6 +349,65 @@ class H702AClient:
         self._state = replace(self._state, wake_settings=value)
         return value
 
+    async def set_sleep(
+        self,
+        *,
+        enabled: bool,
+        start_brightness_percent: int,
+        duration_minutes: int,
+        timeout: float = 5.0,
+    ) -> None:
+        """Start or disable Sleep with the captured default-light fields."""
+        await self._set_transition(
+            0x11,
+            enabled,
+            (start_brightness_percent, duration_minutes, duration_minutes),
+            ((1, 100), (1, 255), (1, 255)),
+            timeout,
+        )
+
+    async def set_wake(
+        self,
+        *,
+        enabled: bool,
+        end_brightness_percent: int,
+        hour: int,
+        minute: int,
+        repeat_mask: int,
+        duration_minutes: int,
+        timeout: float = 5.0,
+    ) -> None:
+        """Set the Wake schedule with raw repeat bits and default-light fields."""
+        await self._set_transition(
+            0x12,
+            enabled,
+            (end_brightness_percent, hour, minute, repeat_mask, duration_minutes),
+            ((1, 100), (0, 23), (0, 59), (0, 255), (1, 255)),
+            timeout,
+        )
+
+    async def _set_transition(
+        self,
+        opcode: int,
+        enabled: bool,
+        fields: tuple[int, ...],
+        limits: tuple[tuple[int, int], ...],
+        timeout: float,
+    ) -> None:
+        if type(enabled) is not bool:
+            raise ValueError("H702A transition enabled must be a boolean")
+        if any(
+            type(value) is not int or not lower <= value <= upper
+            for value, (lower, upper) in zip(fields, limits, strict=True)
+        ):
+            raise ValueError("invalid H702A transition fields")
+        ack = bytes((0x33, opcode, 0))
+        await self._exchange(
+            build_command_packet(opcode, bytes((enabled, *fields))),
+            lambda frame: frame.startswith(ack),
+            timeout,
+        )
+
     async def set_timer_slot(
         self, index: int, slot: H702ATimerSlot, *, timeout: float = 5.0
     ) -> None:
@@ -406,7 +465,7 @@ class H702AClient:
     ) -> None:
         """Set whole-string RGB using the bulb mask for this link."""
         await self._set_bulb_values(
-            b"\x15\x01" + self._rgb_color(red, green, blue), timeout
+            b"\x15\x01" + self._rgb_color(red, green, blue) + bytes(5), timeout
         )
 
     async def set_bulbs_rgb(
@@ -420,7 +479,7 @@ class H702AClient:
     ) -> None:
         """Set the color of selected zero-based bulb positions in one write."""
         await self._set_bulb_values(
-            b"\x15\x01" + self._rgb_color(red, green, blue),
+            b"\x15\x01" + self._rgb_color(red, green, blue) + bytes(5),
             timeout,
             self._selected_bulbs(indices),
         )
@@ -454,7 +513,7 @@ class H702AClient:
             for channel in channels
         ):
             raise ValueError("RGB channels must be integers from 0 to 255")
-        return bytes(channels) + bytes(5)
+        return bytes(channels)
 
     async def set_color_temperature(self, kelvin: int, *, timeout: float = 5.0) -> None:
         """Set whole-string white at a Govee Home 100 K slider step."""
@@ -494,6 +553,19 @@ class H702AClient:
     async def apply_diy(self, effect: H702ADiyEffect, *, timeout: float = 5.0) -> None:
         """Activate a saved DIY effect supplied by the caller."""
         await self._apply_effect(effect.frames(), b"\xa3\x04\x00", timeout)
+
+    async def send_phone_mic_color(
+        self, red: int, green: int, blue: int, *, timeout: float = 5.0
+    ) -> None:
+        """Send one transient RGB update in the app's Phone Mic format.
+
+        Supply RGB values computed by the caller and await each update before
+        sending the next. The device sends no acknowledgement or RGB readback.
+        """
+        payload = b"\xa5\x02\x83" + self._rgb_color(red, green, blue)
+        frame = payload + bytes((sum(payload) & 0xFF,))
+        async with self._operation(timeout) as transport:
+            await transport.write_short(frame)
 
     async def set_music_mode(
         self, mode: H702AMusicMode, *, sensitivity: int = 99, timeout: float = 5.0

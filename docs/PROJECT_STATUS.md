@@ -32,11 +32,16 @@ This library provides reusable asynchronous BLE discovery and GATT transport, sh
   preserved neighboring bulb values. Wave activated and reported its scene
   code. Rhythm reported sensitivity 23 and 86 after separate connections.
   The verifier exercised a disabled timer and both power-memory codes with
-  successful restoration. Sleep and Wake reads matched startup status.
-- **Remaining scope:** The device reported white-temperature tint as RGB. Sleep
-  and Wake writes, scene speed, additional music controls and audio response,
-  DIY authoring and retrieval, DreamView, and settings beyond power memory need
-  separate evidence. Sibling models still need their own verification.
+  successful restoration. The verifier changed and restored disabled Sleep and
+  Wake settings, and the app capture shows both enable and disable writes. All
+  three Wave uploads were acknowledged and reported the Wave scene on reconnect.
+  Phone Mic GATT writes completed, with original effect, power, brightness,
+  and saved bulb records verified after reconnecting.
+- **Remaining scope:** The controller reports white-temperature tint as RGB and
+  reports Wave's scene code without its speed index. Other scene speed layouts,
+  additional music controls and visual audio response, DIY saving and retrieval,
+  DreamView, and settings beyond power memory need separate evidence. Sibling
+  models still need their own verification.
 
 ### H7102 Tower Fan
 

@@ -213,6 +213,8 @@ The client owns the encrypted subscription and has one internal receiver.
 | `set_power_memory_mode(mode, *, timeout=5.0)` | Write a captured mode code, 0 or 1 |
 | `read_timer_slots(*, timeout=5.0)` | Read all four timer slots |
 | `read_sleep_settings(*, timeout=5.0)`, `read_wake_settings(*, timeout=5.0)` | Read the device's Sleep and Wake transition settings |
+| `set_sleep(*, enabled, start_brightness_percent, duration_minutes, timeout=5.0)` | Start or disable a Sleep transition using the app's default-light write format |
+| `set_wake(*, enabled, end_brightness_percent, hour, minute, repeat_mask, duration_minutes, timeout=5.0)` | Configure a Wake transition with the raw repeat mask and the app's default-light write format |
 | `set_timer_slot(index, slot, *, timeout=5.0)` | Write zero-based slot 0–3 using `H702ATimerSlot` |
 | `set_power(enabled, *, timeout=5.0)` | Send an on/off write and wait for acknowledgement |
 | `set_brightness(percent, *, timeout=5.0)` | Set a whole-string percentage from 1 to 100 |
@@ -221,6 +223,7 @@ The client owns the encrypted subscription and has one internal receiver.
 | `set_bulbs_brightness(indices, percent, *, timeout=5.0)` | Set brightness from 1 to 100 on selected zero-based bulb positions |
 | `set_color_temperature(kelvin, *, timeout=5.0)` | Set a white temperature from 2700 to 6500 K in 100 K steps |
 | `apply_scene(scene, *, timeout=5.0)` | Activate a supported `H702AScene` from caller-supplied catalog data |
+| `send_phone_mic_color(red, green, blue, *, timeout=5.0)` | Send one transient RGB update over the Phone Mic BLE stream |
 | `apply_diy(effect, *, timeout=5.0)` | Play the caller-supplied `H702ADiyEffect(code, parameters)` |
 | `set_music_mode(mode, *, sensitivity=99, timeout=5.0)` | Select Rhythm with sensitivity 1–100 or the captured Sway preset at 99 |
 
@@ -235,7 +238,9 @@ records when the status response includes the all-slots record. A timer
 slot retains its raw `flags` and `repeat_mask` so an existing setting can be
 restored exactly. Its `enabled` property reflects flag bit `0x80`; the API
 does not assign weekday or action labels to the other bits. The richer Sleep and Wake records preserve their raw enable and
-default-light codes. While Rhythm is active, `music_sensitivity` reports
+default-light codes. The setters use zero-filled light fields, which clear
+the stored transition RGB on the tested firmware. Read the records after a
+write when you need confirmation of the applied settings. While Rhythm is active, `music_sensitivity` reports
 the sensitivity byte returned by the device. The tested firmware reports the RGB tint for white
 temperature. `color_temperature_kelvin` stays unknown when the reply carries
 only the tint. The client never turns an acknowledgement into observed state.
@@ -243,7 +248,15 @@ only the tint. The client never turns an acknowledgement into observed state.
 `parse_h702a_scenes(document)` takes a local, model-specific Govee catalog
 response and creates `H702AScene` objects. Playback supports version 1 entries with parameters and version 0 entries
 with empty parameters or an RGBIC scene type of 2.
+For Wave (scene code 14074), `await light.apply_scene(scene.with_speed(0))`
+uploads app speed step 0. Steps 1 and 2 also work, and step 1 is the catalog
+default. The controller reports the active scene code after reconnecting.
 The built-in catalog and personal DIY data are supplied by the caller.
+
+Phone Mic callers supply 8-bit RGB values computed from their own audio
+source. Await each write on the active encrypted connection. The app sends
+about 20 updates per second. Completion indicates a GATT write without
+a device acknowledgement or a report of the emitted light color.
 
 After an uncertain command, reconnect the caller-owned GATT link before
 starting a new H702A session. Callers can observe `state` without consuming

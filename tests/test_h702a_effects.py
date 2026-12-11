@@ -64,3 +64,31 @@ def test_custom_sway_sensitivity_requires_model_evidence():
 
     with pytest.raises(UnsupportedDeviceError):
         H702AMusicMode.SWAY.frames(sensitivity=23)
+
+
+def test_wave_speed_changes_only_the_three_captured_timing_bytes():
+    payload = bytearray(109)
+    for index, value in zip((50, 77, 104), (249, 249, 252), strict=True):
+        payload[index - 4 : index] = b"\xff\xff\x16\x00"
+        payload[index] = value
+    payload[75] = 0x12
+    wave = H702AScene("Wave", 14074, 0, bytes(payload), scene_type=2)
+    for step, timings in enumerate(((242, 242, 244), (249, 249, 252), (252, 252, 255))):
+        changed = bytearray(payload)
+        for index, value in zip((50, 77, 104), timings, strict=True):
+            changed[index] = value
+        assert wave.with_speed(step).parameters == bytes(changed)
+        assert wave.with_speed(0).with_speed(step).parameters == bytes(changed)
+    assert wave.parameters == bytes(payload)
+
+
+def test_speed_rejects_unverified_scenes_and_invalid_steps():
+    from govee_ble_client.exceptions import UnsupportedDeviceError
+
+    rainbow = H702AScene("Rainbow", 22, 0, b"")
+    with pytest.raises(UnsupportedDeviceError):
+        rainbow.with_speed(0)
+    with pytest.raises(UnsupportedDeviceError):
+        H702AScene("Wave", 14074, 0, bytes(109), scene_type=2).with_speed(0)
+    with pytest.raises(ValueError, match="speed step"):
+        rainbow.with_speed(True)

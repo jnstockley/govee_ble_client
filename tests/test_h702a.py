@@ -941,3 +941,92 @@ def test_incomplete_sleep_temperature_does_not_publish_a_kelvin_value():
 
     settings = _decode_sleep(bytes.fromhex("001e0f0f000000000d"))
     assert settings.color_temperature_kelvin is None
+
+
+def test_transition_writes_match_captured_start_and_stop_frames(
+    encrypted_session, run_async
+):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            transport.replies.put_nowait(build_packet(0x33, request[1]))
+
+        connection.on_write = reply
+        async with light:
+            for enabled in (True, False):
+                await light.set_sleep(
+                    enabled=enabled, start_brightness_percent=30, duration_minutes=30
+                )
+                await light.set_wake(
+                    enabled=enabled,
+                    end_brightness_percent=100,
+                    hour=7,
+                    minute=0,
+                    repeat_mask=0x80,
+                    duration_minutes=10,
+                )
+            writes = connection.transports[0].writes
+            assert [(await writes.get()).hex() for _ in range(4)] == [
+                "3311011e1e1e000000000000000000000000003d",
+                "331201640700800a0000000000000000000000c9",
+                "3311001e1e1e000000000000000000000000003c",
+                "331200640700800a0000000000000000000000c8",
+            ]
+            assert light.state.sleep_settings is None
+            assert light.state.wake_settings is None
+
+    run_async(check())
+
+
+def test_invalid_transition_settings_are_rejected_before_io(
+    encrypted_session, run_async
+):
+    async def check():
+        light, connection = encrypted_session()
+        async with light:
+            with pytest.raises(ValueError, match="enabled"):
+                await light.set_sleep(
+                    enabled=1, start_brightness_percent=30, duration_minutes=30
+                )
+            with pytest.raises(ValueError, match="transition"):
+                await light.set_sleep(
+                    enabled=True, start_brightness_percent=101, duration_minutes=30
+                )
+            with pytest.raises(ValueError, match="transition"):
+                await light.set_wake(
+                    enabled=False,
+                    end_brightness_percent=100,
+                    hour=24,
+                    minute=0,
+                    repeat_mask=0x80,
+                    duration_minutes=10,
+                )
+            assert connection.transports[0].writes.empty()
+
+    run_async(check())
+
+
+def test_phone_mic_color_sends_an_unacknowledged_short_frame(
+    encrypted_session, run_async
+):
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, _):
+            assert light.state.rgb is None
+
+        connection.on_write = reply
+        async with light:
+            transport = connection.transports[0]
+            transport.write_short = transport.write
+            await light.send_phone_mic_color(1, 2, 3)
+            assert await transport.writes.get() == bytes.fromhex("a5028301020330")
+            assert light.state.rgb is None
+            with pytest.raises(ValueError, match="RGB"):
+                await light.send_phone_mic_color(-1, 2, 3)
+            assert transport.writes.empty()
+
+    run_async(check())

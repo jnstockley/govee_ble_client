@@ -391,3 +391,36 @@ def test_rhythm_verifier_sends_no_restore_write_after_failed_readback(
     with pytest.raises(TimeoutError, match="restore read unavailable"):
         run_async(verify_h702a_ble.exercise_rhythm_sensitivity(device))
     assert writes == [86]
+
+
+@pytest.mark.parametrize("failed_read", (False, True))
+def test_transition_restores_only_after_observing_target(
+    fake_h702a, run_async, failed_read
+):
+    from govee_ble_client import H702ASleepSettings
+
+    device, _, writes, _ = fake_h702a
+    original = H702ASleepSettings(0, 30, 30, 30, 0, (0, 0, 0), None)
+    target = H702ASleepSettings(0, 30, 15, 15, 0, (0, 0, 0), None)
+    observed = original
+
+    async def read(_):
+        if failed_read:
+            raise TimeoutError("fresh transition read failed")
+        return observed
+
+    async def write(_, value):
+        nonlocal observed
+        writes.append(value)
+        observed = value
+
+    check = verify_h702a_ble._exercise_disabled_transition(
+        device, read, write, original, target
+    )
+    if failed_read:
+        with pytest.raises(TimeoutError, match="fresh transition"):
+            run_async(check)
+        assert writes == [target]
+    else:
+        assert run_async(check)
+        assert writes == [target, original]

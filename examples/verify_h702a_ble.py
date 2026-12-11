@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import TypeVar
 
 from govee_ble_client import (
     DeviceFilter,
@@ -20,8 +21,10 @@ from govee_ble_client import (
     H702AMusicMode,
     H702AProfile,
     H702AScene,
+    H702ASleepSettings,
     H702AState,
     H702ATimerSlot,
+    H702AWakeSettings,
     parse_h702a_scenes,
 )
 from govee_ble_client.exceptions import DeviceNotConnectedError
@@ -169,6 +172,93 @@ async def exercise_settings(device: DiscoveredDevice) -> dict[str, bool]:
         "timer restore": True,
         "power memory": observed_memory == 1 - memory,
         "power memory restore": True,
+    }
+
+
+_Transition = TypeVar("_Transition", H702ASleepSettings, H702AWakeSettings)
+
+
+async def _exercise_disabled_transition(
+    device: DiscoveredDevice,
+    read: Callable[[H702AClient], Awaitable[_Transition]],
+    write: Callable[[H702AClient, _Transition], Awaitable[None]],
+    original: _Transition,
+    target: _Transition,
+) -> bool:
+    async def read_fresh() -> _Transition:
+        async with _light(device) as light:
+            return await read(light)
+
+    try:
+        await _write(device, lambda light: write(light, target))
+    finally:
+        observed = await read_fresh()
+        if observed != original:
+            if observed != target:
+                raise RuntimeError("Transition changed unexpectedly during the test")
+            await _write(device, lambda light: write(light, original))
+            if await read_fresh() != original:
+                raise RuntimeError("Could not verify restoration of the transition")
+    return observed == target
+
+
+async def exercise_transitions(device: DiscoveredDevice) -> dict[str, bool]:
+    """Test Sleep duration and Wake minute with both transitions disabled."""
+    async with _light(device) as light:
+        sleep = await light.read_sleep_settings()
+        wake = await light.read_wake_settings()
+    if (
+        sleep.enable_code != 0
+        or wake.enable_code != 0
+        or sleep.duration_minutes != sleep.remaining_minutes
+        or not 1 <= sleep.duration_minutes <= 255
+        or not 1 <= wake.duration_minutes <= 255
+        or not 1 <= sleep.start_brightness_percent <= 100
+        or not 1 <= wake.end_brightness_percent <= 100
+        or not 0 <= wake.hour <= 23
+        or not 0 <= wake.minute <= 59
+        or any(
+            value.default_light_code != 0 or value.rgb != (0, 0, 0)
+            for value in (sleep, wake)
+        )
+    ):
+        raise RuntimeError(
+            "Both transitions must be disabled with restorable default settings"
+        )
+
+    async def write_sleep(light: H702AClient, value: H702ASleepSettings) -> None:
+        await light.set_sleep(
+            enabled=False,
+            start_brightness_percent=value.start_brightness_percent,
+            duration_minutes=value.duration_minutes,
+        )
+
+    async def write_wake(light: H702AClient, value: H702AWakeSettings) -> None:
+        await light.set_wake(
+            enabled=False,
+            end_brightness_percent=value.end_brightness_percent,
+            hour=value.hour,
+            minute=value.minute,
+            repeat_mask=value.repeat_mask,
+            duration_minutes=value.duration_minutes,
+        )
+
+    duration = 15 if sleep.duration_minutes != 15 else 30
+    return {
+        "Sleep duration and restore": await _exercise_disabled_transition(
+            device,
+            H702AClient.read_sleep_settings,
+            write_sleep,
+            sleep,
+            replace(sleep, duration_minutes=duration, remaining_minutes=duration),
+        ),
+        "Wake minute and restore": await _exercise_disabled_transition(
+            device,
+            H702AClient.read_wake_settings,
+            write_wake,
+            wake,
+            replace(wake, minute=(wake.minute + 1) % 60),
+        ),
     }
 
 
@@ -382,6 +472,77 @@ def _restoration(
     return None
 
 
+async def exercise_wave_speed(
+    device: DiscoveredDevice,
+    wave: H702AScene,
+    diy_effects: tuple[H702ADiyEffect, ...],
+) -> dict[str, bool]:
+    """Verify Wave upload acknowledgements and restore the known active DIY."""
+    variants = tuple(wave.with_speed(step) for step in range(3))
+    original = await inspect(device)
+    restore = _restoration(original, (), diy_effects)
+    if restore is None or original.power_state is not True or original.bulbs is None:
+        raise RuntimeError("Start with a powered-on DIY supplied by --diy-file")
+
+    def saved_settings(state: H702AState) -> tuple[object, ...]:
+        return state.power_state, state.brightness_percent, state.bulbs
+
+    original_effect = original.mode_code, original.effect_code
+    wave_effect = 0x04, wave.code
+    original_settings = saved_settings(original)
+    result = {}
+    try:
+        for step, variant in enumerate(variants):
+            await _write(device, lambda light, scene=variant: light.apply_scene(scene))
+            observed = await inspect(device)
+            if (observed.mode_code, observed.effect_code) != wave_effect:
+                raise RuntimeError("Controller did not report Wave after activation")
+            result[f"Wave step {step} acknowledged"] = (
+                saved_settings(observed) == original_settings
+            )
+    finally:
+        observed = await inspect(device)
+        if (observed.mode_code, observed.effect_code) == wave_effect:
+            await _write(device, restore)
+            observed = await inspect(device)
+        result["original effect and settings restored"] = (
+            observed.mode_code,
+            observed.effect_code,
+        ) == original_effect and saved_settings(observed) == original_settings
+    return result
+
+
+async def exercise_phone_mic(device: DiscoveredDevice) -> dict[str, bool]:
+    """Write two dim colors at app cadence and verify saved settings afterward."""
+    async with _light(device) as light:
+        original = await light.read_state()
+        if original.power_state is not True or original.bulbs is None:
+            raise RuntimeError("Phone Mic test requires power on and saved bulb state")
+        for color in ((40, 0, 0), (0, 0, 40)):
+            for _ in range(20):
+                await light.send_phone_mic_color(*color)
+                await asyncio.sleep(0.05)
+
+    observed = await inspect(device)
+    return {
+        "Phone Mic GATT writes": True,
+        "saved power, effect, brightness and bulb records": (
+            observed.power_state,
+            observed.mode_code,
+            observed.effect_code,
+            observed.brightness_percent,
+            observed.bulbs,
+        )
+        == (
+            original.power_state,
+            original.mode_code,
+            original.effect_code,
+            original.brightness_percent,
+            original.bulbs,
+        ),
+    }
+
+
 async def _run(args: argparse.Namespace) -> int:
     selector = args.address.casefold() if args.address else None
     devices = await GoveeScanner().scan(
@@ -404,20 +565,25 @@ async def _run(args: argparse.Namespace) -> int:
         for record, passed in report.items():
             print(f"{record}: {'pass' if passed else 'fail'}")
         return 0 if all(report.values()) else 1
-    if args.settings or args.rhythm:
-        report = (
-            await exercise_settings(devices[0])
-            if args.settings
-            else await exercise_rhythm_sensitivity(devices[0])
-        )
+    if args.settings or args.rhythm or args.transitions or args.phone_mic:
+        if args.phone_mic:
+            report = await exercise_phone_mic(devices[0])
+        elif args.settings:
+            report = await exercise_settings(devices[0])
+        elif args.rhythm:
+            report = await exercise_rhythm_sensitivity(devices[0])
+        else:
+            report = await exercise_transitions(devices[0])
         for case, passed in report.items():
             print(f"{case}: {'pass' if passed else 'fail'}")
         return 0 if all(report.values()) else 1
-    if args.effects or args.exercise:
+    if args.effects or args.exercise or args.wave_speed:
         firmware = args.firmware or (await inspect(devices[0])).firmware_version
         if firmware:
             print(f"Firmware: {firmware}")
-        if args.effects:
+        if args.exercise:
+            report = await exercise_basics(devices[0])
+        else:
             scenes = ()
             if args.catalog:
                 scenes = tuple(
@@ -435,9 +601,13 @@ async def _run(args: argparse.Namespace) -> int:
                     )
                     for effect in json.loads(args.diy_file.read_text())
                 )
-            report = await exercise_effects(devices[0], scenes, diy_effects)
-        else:
-            report = await exercise_basics(devices[0])
+            if args.wave_speed:
+                wave = next((scene for scene in scenes if scene.code == 14074), None)
+                if wave is None:
+                    raise ValueError("--wave-speed requires Wave in --catalog")
+                report = await exercise_wave_speed(devices[0], wave, diy_effects)
+            else:
+                report = await exercise_effects(devices[0], scenes, diy_effects)
         for operation, passed in report.items():
             print(f"{operation}: {'pass' if passed else 'fail'}")
         return 0 if all(report.values()) else 1
@@ -474,6 +644,21 @@ def main() -> int:
         "--settings",
         action="store_true",
         help="Change a disabled timer and power-memory mode, then restore both.",
+    )
+    acceptance.add_argument(
+        "--transitions",
+        action="store_true",
+        help="Change and restore disabled Sleep and Wake settings.",
+    )
+    acceptance.add_argument(
+        "--phone-mic",
+        action="store_true",
+        help="Send dim red and blue Phone Mic frames and verify saved settings.",
+    )
+    acceptance.add_argument(
+        "--wave-speed",
+        action="store_true",
+        help="Test Wave speed uploads and restore a known DIY. Supply --catalog and --diy-file.",
     )
     acceptance.add_argument(
         "--effects",

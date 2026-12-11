@@ -270,3 +270,32 @@ def test_cleanup_does_not_unsubscribe_replacement_link(run_async):
         assert peripheral.stopped == []
 
     run_async(check())
+
+
+def test_short_stream_frame_uses_fresh_rc4_stream_and_sum_validation(run_async):
+    writes = []
+
+    class StreamPeripheral(Peripheral):
+        async def write(self, uuid, data, *, response):
+            if len(data) == 7:
+                assert uuid == "write" and response is False
+                writes.append(data)
+            else:
+                await super().write(uuid, data, response=response)
+
+    async def check():
+        transport, _ = make_transport(StreamPeripheral())
+        await transport.connect()
+        frame = bytes.fromhex("a5028301020330")
+        await transport.write_short(frame)
+        await transport.write_short(frame)
+        with pytest.raises(ValueError, match="sum"):
+            await transport.write_short(frame[:-1] + b"\x00")
+        with pytest.raises(ValueError, match="sum"):
+            await transport.write_short(frame[:-1])
+        with pytest.raises(ValueError, match="20-byte"):
+            await transport.write(frame)
+        assert writes == [bytes.fromhex("3fc54f9b629e2e")] * 2
+        await transport.close()
+
+    run_async(check())

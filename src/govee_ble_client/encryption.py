@@ -59,9 +59,12 @@ def _crypt_frame(frame: bytes, key: bytes, *, decrypt: bool) -> bytes:
     block = aes_context.update(frame[:16]) + aes_context.finalize()
 
     # Govee runs a fresh RC4 stream for each packet's four-byte tail.
+    return block + _rc4_packet(frame[16:], key)
+
+
+def _rc4_packet(data: bytes, key: bytes) -> bytes:
     rc4 = Cipher(ARC4(key), mode=None).decryptor()
-    tail = rc4.update(frame[16:])
-    return block + tail
+    return rc4.update(data)
 
 
 class GoveeAesRc4V1:
@@ -226,19 +229,32 @@ class GoveeAesRc4V1:
         GATT write; no reply or state confirmation is awaited. Delivery may be
         uncertain on cancellation, and application writes are never replayed.
         """
+        await self._write_application(frame, short=False)
+
+    async def write_short(self, frame: bytes) -> None:
+        """Encrypt and send a seven-byte stream frame with a sum-8 checksum."""
+        await self._write_application(frame, short=True)
+
+    async def _write_application(self, frame: bytes, *, short: bool) -> None:
         epoch = self._epoch
         async with self._lifecycle:
             key = self._session_key
             if not self.established or key is None:
                 raise RuntimeError("V1 encryption handshake has not completed")
             self._check_session(epoch)
-            if len(frame) != FRAME_LENGTH or xor_checksum(frame) != 0:
-                raise ValueError("frame must be a valid 20-byte XOR-checksummed packet")
-            await self._connection.write(
-                self._write_uuid,
-                _crypt_frame(frame, key, decrypt=False),
-                response=False,
-            )
+            if short:
+                if len(frame) != 7 or sum(frame[:-1]) & 0xFF != frame[-1]:
+                    raise ValueError(
+                        "frame must be a seven-byte sum-checksummed packet"
+                    )
+                encrypted = _rc4_packet(frame, key)
+            else:
+                if len(frame) != FRAME_LENGTH or xor_checksum(frame) != 0:
+                    raise ValueError(
+                        "frame must be a valid 20-byte XOR-checksummed packet"
+                    )
+                encrypted = _crypt_frame(frame, key, decrypt=False)
+            await self._connection.write(self._write_uuid, encrypted, response=False)
 
     def _check_session(self, epoch: int) -> None:
         if self._failure is not None:

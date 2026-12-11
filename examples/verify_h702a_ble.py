@@ -9,6 +9,7 @@ from base64 import b64decode
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
+from os import getenv
 from pathlib import Path
 from typing import TypeVar
 
@@ -18,6 +19,7 @@ from govee_ble_client import (
     GoveeScanner,
     H702AClient,
     H702ADiyEffect,
+    H702ADiySyncError,
     H702AMusicMode,
     H702AProfile,
     H702AScene,
@@ -25,6 +27,7 @@ from govee_ble_client import (
     H702AState,
     H702ATimerSlot,
     H702AWakeSettings,
+    fetch_h702a_diy_scenes,
     parse_h702a_scenes,
 )
 from govee_ble_client.exceptions import DeviceNotConnectedError
@@ -557,6 +560,23 @@ def _load_diy(path: Path) -> tuple[tuple[str, H702ADiyEffect], ...]:
 
 
 async def _run(args: argparse.Namespace) -> int:
+    if args.list_cloud_diy is not None:
+        try:
+            scenes = await fetch_h702a_diy_scenes(
+                args.list_cloud_diy,
+                api_key=getenv("GOVEE_API_KEY"),
+                account_token=getenv("GOVEE_ACCOUNT_TOKEN"),
+                client_id=getenv("GOVEE_CLIENT_ID"),
+            )
+        except (H702ADiySyncError, TimeoutError) as error:
+            print(str(error) or "Govee DIY request timed out.")
+            return 1
+        if scenes is None:
+            print("Skipped cloud DIY sync because no credentials were supplied.")
+            return 0
+        for scene in scenes:
+            print(scene.name)
+        return 0
     diy = _load_diy(args.diy_file) if args.diy_file else ()
     if args.list_diy:
         for name, _ in diy:
@@ -659,6 +679,11 @@ def main() -> int:
         "--diy-file", type=Path, help="Local JSON array of code and Base64 parameters."
     )
     acceptance = parser.add_mutually_exclusive_group()
+    acceptance.add_argument(
+        "--list-cloud-diy",
+        metavar="DEVICE_ID",
+        help="List DIY names from Govee using explicitly configured credentials.",
+    )
     acceptance.add_argument(
         "--list-diy",
         action="store_true",

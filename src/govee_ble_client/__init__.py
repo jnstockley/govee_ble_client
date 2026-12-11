@@ -22,7 +22,9 @@ from .encryption import GoveeAesRc4V1
 from .profiles import (
     H702ABulbState,
     H702AClient,
+    H702ACloudDiyScene,
     H702ADiyEffect,
+    H702ADiySyncError,
     H702AMusicMode,
     H702AProfile,
     H702AScene,
@@ -44,6 +46,7 @@ from .profiles import (
     H7126Mode,
     H7126Notification,
     H7126Profile,
+    fetch_h702a_diy_scenes,
     parse_h702a_scenes,
 )
 from .protocol import (
@@ -67,7 +70,9 @@ __all__ = [
     "GoveeScanner",
     "H702ABulbState",
     "H702AClient",
+    "H702ACloudDiyScene",
     "H702ADiyEffect",
+    "H702ADiySyncError",
     "H702AMusicMode",
     "H702AProfile",
     "H702AScene",
@@ -92,6 +97,7 @@ __all__ = [
     "build_command_packet",
     "build_packet",
     "build_query_packet",
+    "fetch_h702a_diy_scenes",
     "parse_h702a_scenes",
     "parse_notification",
 ]

@@ -117,6 +117,14 @@ state. After an uncertain write, reopen the GATT link before opening a new
 H702A session. See the [H702A API](API.md#h702a-client-and-state) for setters
 and supported scene inputs.
 
+For an optional cloud DIY list, pass the application's configured credential
+to [`fetch_h702a_diy_scenes`](API.md#optional-h702a-cloud-diy-catalog). Passing
+no credentials skips the request. To check the catalog independently from BLE,
+use `examples/verify_h702a_ble.py --list-cloud-diy DEVICE_ID` with either
+`GOVEE_API_KEY` or `GOVEE_ACCOUNT_TOKEN` in the environment. The account option
+also accepts `GOVEE_CLIENT_ID` when available. The example prints scene names; the
+library returns the metadata and any animation fields supplied by Govee.
+
 ## Read H7102 state without counting replies
 
 The client owns encryption and notification parsing; your app owns the GATT

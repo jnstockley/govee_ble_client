@@ -14,6 +14,11 @@ from .h702a import (
     H702ATimerSlot,
     H702AWakeSettings,
 )
+from .h702a_diy_cloud import (
+    H702ACloudDiyScene,
+    H702ADiySyncError,
+    fetch_h702a_diy_scenes,
+)
 from .h702a_effects import (
     H702ADiyEffect,
     H702AMusicMode,
@@ -41,7 +46,9 @@ from .h7126 import (
 __all__ = [
     "H702ABulbState",
     "H702AClient",
+    "H702ACloudDiyScene",
     "H702ADiyEffect",
+    "H702ADiySyncError",
     "H702AMusicMode",
     "H702AProfile",
     "H702AScene",
@@ -63,5 +70,6 @@ __all__ = [
     "H7126Mode",
     "H7126Notification",
     "H7126Profile",
+    "fetch_h702a_diy_scenes",
     "parse_h702a_scenes",
 ]

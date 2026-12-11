@@ -197,6 +197,42 @@ selector bytes, and Custom schedule. Schedules contain a marker and three
 `H7102CustomSegment` records with `raw_value`, `duration_raw`, `speed`,
 `oscillate`, `is_continuous`, `duration_words`, and `duration_minutes`.
 
+## H702A client and state
+
+Select the H702A with `H702AProfile.matches(record)` or a caller-selected
+device. The advertised SKU is a hint, and the GATT service is shared with
+other products. Pass an already-connected `GattConnection` to
+`H702AClient(connection)` and use the client as an async context manager.
+The client owns the encrypted subscription and has one internal receiver.
+
+| Method | Result |
+| --- | --- |
+| `read_power(*, timeout=5.0)` | Request and return observed power |
+| `read_state(*, timeout=5.0)` | Read live bulb count and return a snapshot of reported status |
+| `set_power(enabled, *, timeout=5.0)` | Send an on/off write and wait for acknowledgement |
+| `set_brightness(percent, *, timeout=5.0)` | Set a whole-string percentage from 1 to 100 |
+| `set_rgb(red, green, blue, *, timeout=5.0)` | Set whole-string RGB using channels from 0 to 255 |
+| `set_color_temperature(kelvin, *, timeout=5.0)` | Set a white temperature from 2700 to 6500 K in 100 K steps |
+| `apply_scene(scene, *, timeout=5.0)` | Activate a supported `H702AScene` from caller-supplied catalog data |
+| `apply_diy(effect, *, timeout=5.0)` | Play the caller-supplied `H702ADiyEffect(code, parameters)` |
+| `set_music_mode(mode, *, timeout=5.0)` | Select `H702AMusicMode.RHYTHM` or `H702AMusicMode.SWAY` with the captured preset parameters |
+
+`H702AState` is immutable. It can report power, brightness, bulb count,
+firmware version, mode and effect codes, and a uniform RGB observation in
+solid color mode. `stored_rgb` can expose the remembered solid color while an
+effect is active. The tested firmware reports the RGB tint for white
+temperature. `color_temperature_kelvin` stays unknown when the reply carries
+only the tint. The client never turns an acknowledgement into observed state.
+
+`parse_h702a_scenes(document)` takes a local, model-specific Govee catalog
+response and creates `H702AScene` objects. Playback supports a version 0
+entry with empty parameters or a version 1 entry with an upload payload.
+The built-in catalog and personal DIY data are supplied by the caller.
+
+After an uncertain command, reconnect the caller-owned GATT link before
+starting a new H702A session. Callers can observe `state` without consuming
+the client's replies. No command is replayed automatically.
+
 ## Raw encrypted transport and framing
 
 `GoveeAesRc4V1(connection, *, write_uuid, notify_uuid,

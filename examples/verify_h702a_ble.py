@@ -1,0 +1,301 @@
+"""Inspect an H702A or opt in to running its live BLE acceptance cases."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from base64 import b64decode
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+
+from govee_ble_client import (
+    DeviceFilter,
+    DiscoveredDevice,
+    GoveeScanner,
+    H702AClient,
+    H702ADiyEffect,
+    H702AMusicMode,
+    H702AProfile,
+    H702AScene,
+    H702AState,
+    parse_h702a_scenes,
+)
+from govee_ble_client.exceptions import DeviceNotConnectedError
+
+_PROFILE = H702AProfile()
+
+
+@asynccontextmanager
+async def _light(device: DiscoveredDevice) -> AsyncIterator[H702AClient]:
+    """Retry one connection or handshake failure, before running any control."""
+    for attempt in range(2):
+        async with AsyncExitStack() as stack:
+            try:
+                link = await stack.enter_async_context(
+                    device.connect(services=(_PROFILE.service_uuid,))
+                )
+                light = await stack.enter_async_context(H702AClient(link))
+            except (TimeoutError, DeviceNotConnectedError):
+                if attempt == 1:
+                    raise
+            else:
+                yield light
+                return
+        await asyncio.sleep(0.2)
+
+
+async def inspect(device: DiscoveredDevice) -> H702AState:
+    """Read observed state on a fresh GATT connection."""
+    async with _light(device) as light:
+        return await light.read_state()
+
+
+async def _write(
+    device: DiscoveredDevice, operation: Callable[[H702AClient], Awaitable[None]]
+) -> None:
+    async with _light(device) as light:
+        await operation(light)
+
+
+async def exercise_basics(device: DiscoveredDevice) -> dict[str, bool]:
+    """Verify opposite power and changed brightness, then restore both values."""
+    original = await inspect(device)
+    power = original.power_state
+    brightness = original.brightness_percent
+    if power is None or brightness is None or not 1 <= brightness <= 100:
+        raise RuntimeError("Known restorable power and brightness are required")
+
+    target_power = not power
+    target_brightness = 50 if brightness == 10 else 10
+    brightness_attempted = False
+    try:
+        await _write(device, lambda light: light.set_power(target_power))
+        power_passed = (await inspect(device)).power_state is target_power
+        if power:
+            await _write(device, lambda light: light.set_power(True))
+        brightness_attempted = True
+        await _write(device, lambda light: light.set_brightness(target_brightness))
+        brightness_passed = (
+            await inspect(device)
+        ).brightness_percent == target_brightness
+    finally:
+        try:
+            if brightness_attempted:
+                await _write(device, lambda light: light.set_brightness(brightness))
+        finally:
+            await _write(device, lambda light: light.set_power(power))
+
+    restored = await inspect(device)
+    return {
+        "power": power_passed,
+        "brightness": brightness_passed,
+        "restore": restored.power_state is power
+        and restored.brightness_percent == brightness,
+    }
+
+
+async def exercise_effects(
+    device: DiscoveredDevice,
+    scenes: tuple[H702AScene, ...],
+    diy_effects: tuple[H702ADiyEffect, ...],
+) -> dict[str, bool]:
+    """Verify colors and effects via fresh connections and restore the active effect."""
+    initial = await inspect(device)
+    brightness = initial.brightness_percent
+    restore = _restoration(initial, scenes, diy_effects)
+    stored_rgb = initial.stored_rgb
+    if (
+        restore is None
+        or initial.power_state is not True
+        or brightness is None
+        or not 1 <= brightness <= 100
+        or stored_rgb is None
+    ):
+        raise RuntimeError(
+            "Supply the current effect before testing so the verifier can restore it"
+        )
+
+    results = {}
+    try:
+        for rgb in ((255, 0, 0), (255, 127, 0)):
+
+            async def set_rgb(light: H702AClient, color=rgb) -> None:
+                await light.set_rgb(*color)
+
+            await _write(device, set_rgb)
+            results[f"RGB {rgb}"] = (await inspect(device)).rgb == rgb
+
+        for kelvin, tint in ((3400, (255, 198, 130)), (4000, (255, 213, 161))):
+
+            async def set_kelvin(light: H702AClient, degrees=kelvin) -> None:
+                await light.set_color_temperature(degrees)
+
+            await _write(device, set_kelvin)
+            observed = await inspect(device)
+            results[f"Kelvin {kelvin} tint"] = (
+                observed.color_temperature_kelvin == kelvin or observed.rgb == tint
+            )
+
+        for mode, code in ((H702AMusicMode.RHYTHM, 3), (H702AMusicMode.SWAY, 0x9B)):
+
+            async def set_music(light: H702AClient, music=mode) -> None:
+                await light.set_music_mode(music)
+
+            await _write(device, set_music)
+            observed = await inspect(device)
+            results[f"music {mode.value} selected"] = (
+                observed.mode_code,
+                observed.effect_code,
+            ) == (0x13, code)
+
+        for scene in scenes:
+
+            async def set_scene(light: H702AClient, selected=scene) -> None:
+                await light.apply_scene(selected)
+
+            await _write(device, set_scene)
+            observed = await inspect(device)
+            results[f"scene {scene.name} ({scene.code})"] = (
+                observed.mode_code,
+                observed.effect_code,
+            ) == (0x04, scene.code)
+
+        for effect in diy_effects:
+
+            async def set_diy(light: H702AClient, selected=effect) -> None:
+                await light.apply_diy(selected)
+
+            await _write(device, set_diy)
+            observed = await inspect(device)
+            results[f"DIY {effect.code}"] = (
+                observed.mode_code,
+                observed.effect_code,
+            ) == (0x0A, effect.code)
+    finally:
+        try:
+            await _write(device, lambda light: light.set_rgb(*stored_rgb))
+        finally:
+            try:
+                await _write(device, restore)
+            finally:
+                await _write(device, lambda light: light.set_brightness(brightness))
+
+    observed = await inspect(device)
+    results["restore"] = (
+        observed.mode_code,
+        observed.effect_code,
+        observed.brightness_percent,
+        observed.power_state,
+        observed.stored_rgb,
+    ) == (initial.mode_code, initial.effect_code, brightness, True, stored_rgb)
+    return results
+
+
+def _restoration(
+    state: H702AState,
+    scenes: tuple[H702AScene, ...],
+    diy_effects: tuple[H702ADiyEffect, ...],
+) -> Callable[[H702AClient], Awaitable[None]] | None:
+    if state.mode_code == 0x04:
+        scene = next((item for item in scenes if item.code == state.effect_code), None)
+        if scene is not None:
+            scene.frames()
+
+            async def restore_scene(light: H702AClient) -> None:
+                await light.apply_scene(scene)
+
+            return restore_scene
+    elif state.mode_code == 0x0A:
+        effect = next(
+            (item for item in diy_effects if item.code == state.effect_code), None
+        )
+        if effect is not None:
+            effect.frames()
+
+            async def restore_diy(light: H702AClient) -> None:
+                await light.apply_diy(effect)
+
+            return restore_diy
+    return None
+
+
+async def _run(args: argparse.Namespace) -> int:
+    selector = args.address.casefold() if args.address else None
+    devices = await GoveeScanner().scan(
+        timeout=args.scan_seconds,
+        device_filter=DeviceFilter(
+            predicate=lambda device: (
+                _PROFILE.matches(device)
+                and (selector is None or device.address.casefold() == selector)
+            )
+        ),
+    )
+    if len(devices) != 1:
+        print(
+            f"Expected one matching H702A, found {len(devices)}. Select with --address."
+        )
+        return 2
+    if args.effects or args.exercise:
+        firmware = args.firmware or (await inspect(devices[0])).firmware_version
+        if firmware:
+            print(f"Firmware: {firmware}")
+        if args.effects:
+            scenes = ()
+            if args.catalog:
+                scenes = tuple(
+                    scene
+                    for scene in parse_h702a_scenes(
+                        json.loads(args.catalog.read_text())
+                    )
+                    if scene.name in ("Rainbow", "Joyful")
+                )
+            diy_effects = ()
+            if args.diy_file:
+                diy_effects = tuple(
+                    H702ADiyEffect(
+                        effect["code"], b64decode(effect["parameters"], validate=True)
+                    )
+                    for effect in json.loads(args.diy_file.read_text())
+                )
+            report = await exercise_effects(devices[0], scenes, diy_effects)
+        else:
+            report = await exercise_basics(devices[0])
+        for operation, passed in report.items():
+            print(f"{operation}: {'pass' if passed else 'fail'}")
+        return 0 if all(report.values()) else 1
+
+    state = await inspect(devices[0])
+    print(
+        f"Observed power={state.power_state}, brightness={state.brightness_percent}%, "
+        f"bulbs={state.bulb_count}, firmware={state.firmware_version}"
+    )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--address", help="Select one H702A by its BLE identifier.")
+    parser.add_argument("--scan-seconds", type=float, default=8)
+    parser.add_argument("--firmware", help="Record the firmware shown in Govee Home.")
+    parser.add_argument("--catalog", type=Path, help="Local H702A scene catalog JSON.")
+    parser.add_argument(
+        "--diy-file", type=Path, help="Local JSON array of code and Base64 parameters."
+    )
+    acceptance = parser.add_mutually_exclusive_group()
+    acceptance.add_argument(
+        "--effects",
+        action="store_true",
+        help="Test colors, music selection, and supplied effects, then restore the active effect.",
+    )
+    acceptance.add_argument(
+        "--exercise",
+        action="store_true",
+        help="Temporarily change power and brightness, then restore observed settings.",
+    )
+    return asyncio.run(_run(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

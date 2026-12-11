@@ -20,6 +20,19 @@ This library provides reusable asynchronous BLE discovery and GATT transport, sh
 - **Missing or unverified:** The current measurement response has no device timestamp. Historical records and their relative-time fields were not present in the H5179 capture. No state-changing controls are implemented; measurement and battery queries are GATT writes. Temperature-unit control is out of scope.
 - **Tool:** `examples/watch_h5179_ble.py`.
 
+### H702A Outdoor String Lights
+
+- **Firmware checked:** BLE firmware 01.02.17 on the supplied H702A.
+- **Verified with fresh BLE readback:** Power and brightness, two whole-string
+  RGB values, the tint written for 3400 K and 4000 K, Rainbow and Joyful
+  selection, Rhythm and Sway mode selection, and playback of the two captured
+  DIY presets. The verifier checks restoration of the original reported power,
+  brightness, saved solid color, and active effect.
+- **Remaining scope:** The device reported white-temperature tint as RGB.
+  Audio response and additional music parameters need separate checks.
+  Populated version 0 scenes, personal DIY editing and retrieval, settings,
+  segment controls, and sibling models still need operation-specific evidence.
+
 ### H7102 Tower Fan
 
 - **Implemented and manually exercised:** AES/RC4 V1 session setup; power; Normal, Sleep, Nature, and Custom mode reads/writes; fan speed reads and writes; panel display on/off; global oscillation command; Custom schedule query and writer. The verifier supports reconnecting after an interactive pause.

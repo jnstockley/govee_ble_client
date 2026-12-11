@@ -7,6 +7,46 @@ firmware. For application setup and lifecycle handling, start with the
 for the current verification limits. Hardware tools below are manual and can
 hold or change physical devices as described.
 
+## H702A outdoor string lights
+
+The H702A uses the Govee service ending in `1910`, notifications on `2b10`,
+writes without response on `2b11`, and the V1 encrypted transport. The
+capture shows `AA 40` for bulb count and a multi-frame `AC 03` status response.
+The supplied string reported 15 bulbs. Its whole-string color mask starts
+with `ff 7f`; the implementation builds the mask from the current link's count.
+The tested device also returned the color groups for `AC 03 02 41 a5`.
+
+The public H702A catalog returned 119 entries. Rainbow matched a single
+activation write. Joyful's catalog matches the captured activation code and
+all 133 uploaded parameter bytes. Version 0 entries with parameters have
+a separate validation requirement. Saved DIY effects use caller-supplied
+parameters and a different activation subtype. The built-in Christmas scene
+and the saved Christmas DIY effect have different codes.
+
+On BLE firmware 01.02.17, automated live acceptance passed for power and
+brightness with original values restored. Fresh connections also reported the
+two tested solid RGB values, the expected tints for 3400 K and 4000 K,
+Rainbow, Joyful, Rhythm and Sway selection, and two saved DIY presets.
+White temperature returned the RGB tint without a separate observed Kelvin
+value. The music test checks selected mode by BLE readback. Response to sound
+still needs an in-person check.
+
+The verifier is read-only by default. Supply `--exercise` to temporarily
+change power and brightness on a single selected H702A. To repeat the color
+and effect cases, use `--effects --catalog H702A.json --diy-file local-effects.json`.
+The catalog file is the raw JSON from the
+[Govee H702A entry](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H702A).
+The local DIY file is a JSON array with an integer `code` and a Base64
+`parameters` string per item. Keep personal effects and raw captures local.
+The verifier requires the starting scene to be Rainbow or Joyful, or the
+starting DIY effect to be in the supplied file, so it can reapply it at the
+end. It also restores and verifies the
+uniform saved RGB values and original brightness. The optional catalog cases
+exercise Rainbow and Joyful. A transient setup failure gets one retry before
+any test command is sent. The settings-page capture ends with `AA 41`
+and a response containing `02`; an isolated settings change is still needed
+to confirm its meaning.
+
 ## H7126 air purifier
 
 The H7126 manual describes Bluetooth as part of Govee Home app pairing and

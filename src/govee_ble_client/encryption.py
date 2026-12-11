@@ -181,11 +181,7 @@ class GoveeAesRc4V1:
                         self._connection, "add_disconnect_callback", None
                     )
                     if subscribe is not None:
-                        self._unsubscribe = subscribe(
-                            lambda: self._fail(
-                                DeviceNotConnectedError("GATT link disconnected")
-                            )
-                        )
+                        self._unsubscribe = subscribe(self._link_lost)
                     try:
                         async with asyncio.timeout(timeout):
                             # Set before awaiting: cancellation can occur after the
@@ -314,17 +310,28 @@ class GoveeAesRc4V1:
             async with self._lifecycle:
                 await self._close_locked()
 
-    async def _close_locked(self) -> None:
-        self._fail(RuntimeError("encrypted session closed"))
+    def _link_lost(self) -> None:
+        # Notifications end with the GATT link. Do not stop a subscription
+        # through the same handle after its owner installs a replacement link.
+        self._notifications_started = False
+        self._cleanup_pending = False
+        self._remove_disconnect_callback()
+        self._fail(DeviceNotConnectedError("GATT link disconnected"))
+
+    def _remove_disconnect_callback(self) -> None:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+
+    async def _close_locked(self) -> None:
+        self._fail(RuntimeError("encrypted session closed"))
         started = self._notifications_started or self._cleanup_pending
         self._notifications_started = False
         if started and self._connection.is_connected:
             async with asyncio.timeout(5.0):
                 await self._connection.stop_notify(self._notify_uuid)
         self._cleanup_pending = False
+        self._remove_disconnect_callback()
 
     async def _write_with_public_key(self, frame: bytes) -> None:
         encrypted = _crypt_frame(frame, _GOVEE_V1_PUBLIC_KEY, decrypt=False)

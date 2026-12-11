@@ -6,6 +6,12 @@ session and merges state only when the app calls receive().
 """
 
 from .h702a import H702AClient, H702AProfile, H702AState
+from .h702a_effects import (
+    H702ADiyEffect,
+    H702AMusicMode,
+    H702AScene,
+    parse_h702a_scenes,
+)
 from .h5179 import H5179Notification, H5179Profile
 from .h7102 import (
     H7102Client,
@@ -26,7 +32,10 @@ from .h7126 import (
 
 __all__ = [
     "H702AClient",
+    "H702ADiyEffect",
+    "H702AMusicMode",
     "H702AProfile",
+    "H702AScene",
     "H702AState",
     "H5179Notification",
     "H5179Profile",
@@ -42,4 +51,5 @@ __all__ = [
     "H7126Mode",
     "H7126Notification",
     "H7126Profile",
+    "parse_h702a_scenes",
 ]

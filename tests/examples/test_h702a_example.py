@@ -1,0 +1,201 @@
+"""The H702A verifier exercises only explicitly enabled device operations."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from examples import verify_h702a_ble
+
+
+@pytest.fixture
+def fake_h702a(monkeypatch):
+    state = SimpleNamespace(
+        power_state=True,
+        brightness_percent=100,
+        bulb_count=15,
+        stored_rgb=(255, 127, 0),
+    )
+    writes = []
+    links = []
+
+    class Link:
+        async def __aenter__(self):
+            links.append(self)
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+    class Client:
+        def __init__(self, link):
+            self.link = link
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def read_state(self):
+            return SimpleNamespace(**vars(state))
+
+        async def set_power(self, enabled):
+            writes.append(("power", enabled))
+            state.power_state = enabled
+
+        async def set_brightness(self, percent):
+            writes.append(("brightness", percent))
+            state.brightness_percent = percent
+
+    monkeypatch.setattr(verify_h702a_ble, "H702AClient", Client)
+    return SimpleNamespace(connect=lambda **kwargs: Link()), state, writes, links
+
+
+def test_default_verifier_only_reads(fake_h702a, run_async):
+    device, _, writes, links = fake_h702a
+    assert run_async(verify_h702a_ble.inspect(device)).bulb_count == 15
+    assert writes == []
+    assert len(links) == 1
+
+
+def test_acceptance_checks_fresh_state_and_restores_settings(fake_h702a, run_async):
+    device, state, writes, links = fake_h702a
+    report = run_async(verify_h702a_ble.exercise_basics(device))
+    assert report == {"power": True, "brightness": True, "restore": True}
+    assert writes == [
+        ("power", False),
+        ("power", True),
+        ("brightness", 10),
+        ("brightness", 100),
+        ("power", True),
+    ]
+    assert state.power_state is True
+    assert state.brightness_percent == 100
+    assert len(links) >= 5
+
+
+def test_missing_power_readback_does_not_pass(fake_h702a, run_async, monkeypatch):
+    device, _, _, _ = fake_h702a
+    inspect = verify_h702a_ble.inspect
+    calls = 0
+
+    async def missing_second_read(target):
+        nonlocal calls
+        calls += 1
+        state = await inspect(target)
+        if calls == 2:
+            state.power_state = None
+        return state
+
+    monkeypatch.setattr(verify_h702a_ble, "inspect", missing_second_read)
+    report = run_async(verify_h702a_ble.exercise_basics(device))
+    assert report["power"] is False
+    assert report["restore"] is True
+
+
+def test_effect_verifier_refuses_unrestorable_mode(fake_h702a, run_async):
+    device, state, writes, _ = fake_h702a
+    state.mode_code = 0x0A
+    state.effect_code = 236
+    with pytest.raises(RuntimeError, match="restore"):
+        run_async(verify_h702a_ble.exercise_effects(device, (), ()))
+    assert writes == []
+
+
+def test_effect_verifier_restores_preexisting_diy(fake_h702a, run_async, monkeypatch):
+    from govee_ble_client import H702ADiyEffect, H702AScene
+
+    device, state, writes, _ = fake_h702a
+    state.mode_code, state.effect_code = 0x0A, 236
+    state.rgb = None
+    state.color_temperature_kelvin = None
+
+    async def write(_, action):
+        class Client:
+            async def set_rgb(self, red, green, blue):
+                state.stored_rgb = state.rgb = (red, green, blue)
+
+            async def set_color_temperature(self, kelvin):
+                state.stored_rgb = state.rgb = {
+                    3400: (255, 198, 130),
+                    4000: (255, 213, 161),
+                }[kelvin]
+
+            async def set_music_mode(self, mode):
+                state.mode_code = 0x13
+                state.effect_code = {"rhythm": 3, "sway": 0x9B}[mode.value]
+
+            async def apply_scene(self, scene):
+                state.mode_code, state.effect_code = 0x04, scene.code
+
+            async def apply_diy(self, effect):
+                writes.append(effect.code)
+                state.mode_code, state.effect_code = 0x0A, effect.code
+
+            async def set_brightness(self, percent):
+                state.brightness_percent = percent
+
+        await action(Client())
+
+    monkeypatch.setattr(verify_h702a_ble, "_write", write)
+    diy = (H702ADiyEffect(236, bytes(31)), H702ADiyEffect(191, bytes(31)))
+    report = run_async(
+        verify_h702a_ble.exercise_effects(
+            device, (H702AScene("Rainbow", 22, 0, b""),), diy
+        )
+    )
+    assert len(report) == 10
+    assert all(report.values())
+    assert writes[-1] == 236
+
+
+def test_effect_verifier_rejects_unrestorable_brightness(fake_h702a, run_async):
+    from govee_ble_client import H702ADiyEffect
+
+    device, state, writes, _ = fake_h702a
+    state.mode_code, state.effect_code = 0x0A, 236
+    state.brightness_percent = 0
+    with pytest.raises(RuntimeError, match="restore"):
+        run_async(
+            verify_h702a_ble.exercise_effects(
+                device, (), (H702ADiyEffect(236, bytes(31)),)
+            )
+        )
+    assert writes == []
+
+
+def test_inspect_retries_setup_timeout_once(fake_h702a, run_async):
+    device, _, _, _ = fake_h702a
+    connect = device.connect
+    attempts = 0
+
+    class UnavailableLink:
+        async def __aenter__(self):
+            raise TimeoutError("adapter did not connect")
+
+        async def __aexit__(self, *exc):
+            pass
+
+    def reconnect(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        return UnavailableLink() if attempts == 1 else connect(**kwargs)
+
+    device.connect = reconnect
+    assert run_async(verify_h702a_ble.inspect(device)).bulb_count == 15
+    assert attempts == 2
+
+
+def test_verifier_never_repeats_write_after_timeout(fake_h702a, run_async):
+    device, _, _, links = fake_h702a
+    attempts = 0
+
+    async def uncertain_write(_):
+        nonlocal attempts
+        attempts += 1
+        raise TimeoutError("delivery uncertain")
+
+    with pytest.raises(TimeoutError, match="delivery uncertain"):
+        run_async(verify_h702a_ble._write(device, uncertain_write))
+    assert attempts == 1
+    assert len(links) == 1

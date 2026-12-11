@@ -250,3 +250,23 @@ def test_receive_can_decode_public_key_frames_without_session_key(run_async):
         await transport.close()
 
     run_async(check())
+
+
+def test_cleanup_does_not_unsubscribe_replacement_link(run_async):
+    class ObservablePeripheral(Peripheral):
+        def add_disconnect_callback(self, callback):
+            self.disconnected = callback
+            return lambda: None
+
+    async def check():
+        peripheral = ObservablePeripheral()
+        transport, _ = make_transport(peripheral)
+        await transport.connect()
+        peripheral.is_connected = False
+        peripheral.disconnected()
+        peripheral.is_connected = True
+
+        await transport.close()
+        assert peripheral.stopped == []
+
+    run_async(check())

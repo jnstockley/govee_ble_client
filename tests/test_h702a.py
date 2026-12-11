@@ -299,3 +299,353 @@ def test_handshake_failure_closes_transport(encrypted_session, run_async):
         assert connection.is_connected
 
     run_async(check())
+
+
+@pytest.mark.parametrize(
+    ("rgb", "expected"),
+    [
+        ((255, 0, 0), "33051501ff00000000000000ff7f00000000005d"),
+        ((255, 127, 0), "33051501ff7f000000000000ff7f000000000022"),
+    ],
+)
+def test_rgb_uses_live_bulb_count(encrypted_session, run_async, rgb, expected):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(build_packet(0xAA, 0x40, b"\x00\x0f\x0f"))
+            elif request[:2] == b"\x33\x05":
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.set_rgb(*rgb)
+            transport = connection.transports[0]
+            assert (await transport.writes.get())[:2] == b"\xaa\x40"
+            assert await transport.writes.get() == bytes.fromhex(expected)
+            assert light.state.bulb_count == 15
+            assert light.state.rgb is None
+
+    run_async(check())
+
+
+@pytest.mark.parametrize("count", [0, 57])
+def test_rgb_rejects_unrepresentable_bulb_count(encrypted_session, run_async, count):
+    from govee_ble_client import build_packet
+    from govee_ble_client.exceptions import UnsupportedDeviceError
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(
+                    build_packet(0xAA, 0x40, bytes((0, count, count)))
+                )
+
+        connection.on_write = reply
+        async with light:
+            with pytest.raises(UnsupportedDeviceError):
+                await light.set_rgb(255, 0, 0)
+            transport = connection.transports[0]
+            assert (await transport.writes.get())[:2] == b"\xaa\x40"
+            assert transport.writes.empty()
+
+    run_async(check())
+
+
+@pytest.mark.parametrize(
+    "broken_tail", [None, "newer-power", "missing", "out-of-order"]
+)
+def test_read_state_applies_only_an_ordered_complete_burst(
+    encrypted_session, run_async, broken_tail
+):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(build_packet(0xAA, 0x40, b"\x00\x0f\x0f"))
+            elif request[:2] == b"\xac\x03":
+                transport.replies.put_nowait(build_packet(0xAA, 0x01, b"\x01"))
+                transport.replies.put_nowait(
+                    build_packet(
+                        0xAC, 0, bytes.fromhex("0200030300010100040132990401020304")
+                    )
+                )
+                if broken_tail != "missing":
+                    index = 0xFF if broken_tail in (None, "newer-power") else 2
+                    transport.replies.put_nowait(
+                        build_packet(0xAC, index, b"\x98\x01\x00")
+                    )
+                    if broken_tail == "newer-power":
+                        transport.replies.put_nowait(build_packet(0xAA, 0x01, b"\x01"))
+
+        connection.on_write = reply
+        async with light:
+            if broken_tail in (None, "newer-power"):
+                state = await light.read_state()
+                assert state.power_state is (broken_tail == "newer-power")
+                assert state.brightness_percent == 50
+                assert state.bulb_count == 15
+            else:
+                with pytest.raises((ValueError, TimeoutError)):
+                    await light.read_state(timeout=0.01)
+                assert light.state.power_state is True
+                assert light.state.brightness_percent is None
+
+    run_async(check())
+
+
+def test_rainbow_activates_without_upload(encrypted_session, run_async):
+    from govee_ble_client import build_packet
+    from govee_ble_client.profiles.h702a_effects import H702AScene
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, frame):
+            transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.apply_scene(H702AScene("Rainbow", 22, 0, b""))
+            transport = connection.transports[0]
+            assert await transport.writes.get() == bytes.fromhex(
+                "3305041600000000000000000000000000000024"
+            )
+            assert transport.writes.empty()
+
+    run_async(check())
+
+
+def test_joyful_format_uploads_then_accepts_both_replies(encrypted_session, run_async):
+    from govee_ble_client import build_packet
+    from govee_ble_client.profiles.h702a_effects import H702AScene
+
+    async def check():
+        light, connection = encrypted_session()
+        payload = bytes(range(133))
+
+        async def reply(transport, frame):
+            if frame[0] == 0x33:
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+                transport.replies.put_nowait(build_packet(0xA3, 0x02))
+
+        connection.on_write = reply
+        async with light:
+            await light.apply_scene(H702AScene("Joyful fixture", 14144, 1, payload))
+            transport = connection.transports[0]
+            frames = [transport.writes.get_nowait() for _ in range(9)]
+            assert [frame[1] for frame in frames[:-1]] == [0, 1, 2, 3, 4, 5, 6, 255]
+            assert frames[0][:5] == bytes.fromhex("a300010802")
+            assert (
+                frames[0][5:19] + b"".join(frame[2:19] for frame in frames[1:8])
+                == payload
+            )
+            assert frames[-1] == bytes.fromhex(
+                "3305044037000000000000000000000000000045"
+            )
+            assert transport.writes.empty()
+
+    run_async(check())
+
+
+def test_scene_upload_failure_prevents_activation(encrypted_session, run_async):
+    from govee_ble_client.profiles.h702a_effects import H702AScene
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def fail_second_upload_frame(transport, frame):
+            if frame[:2] == b"\xa3\x01":
+                raise OSError("synthetic write failure")
+
+        connection.on_write = fail_second_upload_frame
+        async with light:
+            with pytest.raises(OSError):
+                await light.apply_scene(H702AScene("Effect fixture", 1, 1, bytes(133)))
+            transport = connection.transports[0]
+            assert [(await transport.writes.get())[:2] for _ in range(2)] == [
+                b"\xa3\x00",
+                b"\xa3\x01",
+            ]
+            assert transport.writes.empty()
+            assert transport.closed
+        connection.lose_link()
+
+    run_async(check())
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_mode", "expected_effect", "expected_rgb"),
+    [
+        (bytes.fromhex("15010000"), 0x15, None, (255, 127, 0)),
+        (bytes.fromhex("1501000d48"), 0x15, None, (255, 127, 0)),
+        (bytes.fromhex("0aec00"), 0x0A, 0x00EC, None),
+        (bytes.fromhex("044037"), 0x04, 14144, None),
+        (bytes.fromhex("139b63"), 0x13, 0x9B, None),
+    ],
+)
+def test_readback_distinguishes_active_mode_from_saved_rgb(
+    encrypted_session, run_async, mode, expected_mode, expected_effect, expected_rgb
+):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(build_packet(0xAA, 0x40, b"\x00\x02\x02"))
+                return
+            assert request[:5] == b"\xac\x03\x02\x41\xa5"
+            groups = bytes.fromhex("a5090164ff7f0064ff7f00")
+            device_info = (
+                bytes.fromhex("071110") + bytes(8) + bytes.fromhex("0102110201000000")
+            )
+            body = bytes((0x05, len(mode))) + mode + groups + device_info
+            last = len(body) - 29
+            transport.replies.put_nowait(
+                build_packet(0xAC, 0, bytes((3, 0, last, 3, 0)) + body[:12])
+            )
+            transport.replies.put_nowait(build_packet(0xAC, 1, body[12:29]))
+            transport.replies.put_nowait(build_packet(0xAC, 0xFF, body[29:]))
+
+        connection.on_write = reply
+        async with light:
+            state = await light.read_state()
+            assert (state.mode_code, state.effect_code, state.rgb) == (
+                expected_mode,
+                expected_effect,
+                expected_rgb,
+            )
+            assert state.firmware_version == "01.02.17"
+            assert state.color_temperature_kelvin is None
+
+    run_async(check())
+
+
+def test_saved_diy_preserves_caller_data_and_captured_activation_shape(
+    encrypted_session, run_async
+):
+    from govee_ble_client import build_packet
+    from govee_ble_client.profiles.h702a_effects import H702ADiyEffect
+
+    async def check():
+        light, connection = encrypted_session()
+        data = bytes(range(31))
+
+        async def reply(transport, frame):
+            if frame[0] == 0x33:
+                transport.replies.put_nowait(build_packet(0xA3, 0x04))
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.apply_diy(H702ADiyEffect(236, data))
+            transport = connection.transports[0]
+            first, last, activate = [transport.writes.get_nowait() for _ in range(3)]
+            assert first[:5] == b"\xa3\x00\x01\x02\x04"
+            assert last[:2] == b"\xa3\xff"
+            assert first[5:19] + last[2:19] == data
+            assert activate == bytes.fromhex("33050aec000400000000000000000000000000d4")
+
+    run_async(check())
+
+
+@pytest.mark.parametrize(
+    ("kelvin", "expected"),
+    [
+        (3400, "330515010000000d48ffc682ff7f00000000005c"),
+        (4000, "330515010000000fa0ffd5a1ff7f000000000086"),
+    ],
+)
+def test_kelvin_writes_use_device_mask_and_matching_tint(
+    encrypted_session, run_async, kelvin, expected
+):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, frame):
+            if frame[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(build_packet(0xAA, 0x40, b"\x00\x0f\x0f"))
+            elif frame[:2] == b"\x33\x05":
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.set_color_temperature(kelvin)
+            writes = connection.transports[0].writes
+            assert (await writes.get())[:2] == b"\xaa\x40"
+            assert await writes.get() == bytes.fromhex(expected)
+            assert light.state.color_temperature_kelvin is None
+
+    run_async(check())
+
+
+@pytest.mark.parametrize(
+    ("mode", "activation", "upload"),
+    [
+        ("rhythm", "3305130363000000000000000000000000000045", None),
+        ("sway", "3305139b630001ff000000000000000000000023", "a300010241"),
+    ],
+)
+def test_captured_music_presets(encrypted_session, run_async, mode, activation, upload):
+    from govee_ble_client import build_packet
+    from govee_ble_client.profiles.h702a_effects import H702AMusicMode
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, frame):
+            if frame[0] == 0x33:
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+                if upload:
+                    transport.replies.put_nowait(build_packet(0xA3, 0x41, b"\x9b"))
+
+        connection.on_write = reply
+        async with light:
+            await light.set_music_mode(H702AMusicMode(mode))
+            writes = connection.transports[0].writes
+            if upload:
+                first, last = writes.get_nowait(), writes.get_nowait()
+                assert first.hex() == "a3000102419b07ff0000ff7f00ffff0000ff00fd"
+                assert last.hex() == "a3ff0000ff00ffff8b00ff0000000000000000d7"
+            assert writes.get_nowait() == bytes.fromhex(activation)
+            assert writes.empty()
+
+    run_async(check())
+
+
+def test_early_activation_ack_cannot_complete_scene(encrypted_session, run_async):
+    import asyncio
+
+    from govee_ble_client import H702AScene, build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, frame):
+            if frame[:2] == b"\xa3\x00":
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+                await asyncio.sleep(0)
+            elif frame[:2] == b"\xa3\xff":
+                transport.replies.put_nowait(build_packet(0xA3, 0x02))
+
+        connection.on_write = reply
+        async with light:
+            with pytest.raises(TimeoutError):
+                await light.apply_scene(
+                    H702AScene("Fixture", 7, 1, bytes(31)), timeout=0.02
+                )
+        connection.lose_link()
+
+    run_async(check())

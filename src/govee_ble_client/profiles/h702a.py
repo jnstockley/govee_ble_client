@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from math import isfinite
 from typing import TYPE_CHECKING, Self
@@ -15,15 +15,63 @@ from ..exceptions import DeviceNotConnectedError, GoveeBLEError, UnsupportedDevi
 from ..protocol import (
     FRAME_LENGTH,
     build_command_packet,
+    build_packet,
     build_query_packet,
     parse_notification,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from ..device import DiscoveredDevice, GattConnection
+    from .h702a_effects import H702ADiyEffect, H702AMusicMode, H702AScene
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# Govee Home slider tints at 100 K intervals, starting at 2700 K.
+# Values cross-checked with govee-ble-local 1.10.0 (Brady Woods, MIT).
+_KELVIN_TINTS = bytes.fromhex("""
+    ffae54
+    ffb25b
+    ffb662
+    ffb969
+    ffbd6f
+    ffc076
+    ffc37c
+    ffc682
+    ffc987
+    ffcb8d
+    ffce92
+    ffd097
+    ffd39c
+    ffd5a1
+    ffd7a6
+    ffd9ab
+    ffdbaf
+    ffddb4
+    ffdfb8
+    ffe1bc
+    ffe2c0
+    ffe4c4
+    ffe5c8
+    ffe7cc
+    ffe8d0
+    ffead3
+    ffebd7
+    ffedda
+    ffeede
+    ffefe1
+    fff0e4
+    fff1e7
+    fff3ea
+    fff4ed
+    fff5f0
+    fff6f3
+    fff7f7
+    fff8f8
+    fff9fb
+""")
 
 
 class H702AProfile:
@@ -96,8 +144,12 @@ class H702AState:
     power_state: bool | None = None
     brightness_percent: int | None = None
     rgb: tuple[int, int, int] | None = None
+    stored_rgb: tuple[int, int, int] | None = None
     color_temperature_kelvin: int | None = None
     bulb_count: int | None = None
+    mode_code: int | None = None
+    effect_code: int | None = None
+    firmware_version: str | None = None
 
 
 class H702AClient:
@@ -199,9 +251,124 @@ class H702AClient:
             timeout,
         )
 
+    async def read_state(self, *, timeout: float = 5.0) -> H702AState:
+        """Read the bulb count and an ordered startup status response."""
+        async with self._operation(timeout) as transport:
+            await self._read_bulb_count(transport)
+            burst = _StatusBurst()
+
+            def complete(frame: bytes) -> bool:
+                if not burst.feed(frame):
+                    return False
+                self._state = burst.update(self._state)
+                return True
+
+            await self._request(
+                transport, build_packet(0xAC, 0x03, b"\x02\x41\xa5"), complete
+            )
+            return self._state
+
+    async def set_rgb(
+        self, red: int, green: int, blue: int, *, timeout: float = 5.0
+    ) -> None:
+        """Set whole-string RGB using the bulb mask for this link."""
+        channels = (red, green, blue)
+        if any(
+            isinstance(channel, bool)
+            or not isinstance(channel, int)
+            or not 0 <= channel <= 255
+            for channel in channels
+        ):
+            raise ValueError("RGB channels must be integers from 0 to 255")
+        await self._set_color(bytes(channels) + bytes(5), timeout)
+
+    async def set_color_temperature(self, kelvin: int, *, timeout: float = 5.0) -> None:
+        """Set whole-string white at a Govee Home 100 K slider step."""
+        if type(kelvin) is not int or not 2700 <= kelvin <= 6500 or kelvin % 100:
+            raise ValueError(
+                "H702A color temperature must be 2700–6500 K in 100 K steps"
+            )
+        start = (kelvin - 2700) // 100 * 3
+        tint = _KELVIN_TINTS[start : start + 3]
+        await self._set_color(bytes(3) + kelvin.to_bytes(2, "big") + tint, timeout)
+
+    async def _set_color(self, color: bytes, timeout: float) -> None:
+        async with self._operation(timeout) as transport:
+            count = self._state.bulb_count
+            if count is None:
+                count = await self._read_bulb_count(transport)
+            mask = ((1 << count) - 1).to_bytes(7, "little")
+            frame = build_command_packet(0x05, b"\x15\x01" + color + mask)
+            await self._request(
+                transport, frame, lambda reply: reply.startswith(b"\x33\x05\x00")
+            )
+
+    async def apply_scene(self, scene: H702AScene, *, timeout: float = 5.0) -> None:
+        """Upload and activate a caller-supplied H702A catalog scene."""
+        frames = scene.frames()
+        await self._apply_effect(frames, b"\xa3\x02\x00", timeout)
+
+    async def apply_diy(self, effect: H702ADiyEffect, *, timeout: float = 5.0) -> None:
+        """Activate a saved DIY effect supplied by the caller."""
+        await self._apply_effect(effect.frames(), b"\xa3\x04\x00", timeout)
+
+    async def set_music_mode(
+        self, mode: H702AMusicMode, *, timeout: float = 5.0
+    ) -> None:
+        """Activate a captured H702A Rhythm or Sway music preset."""
+        await self._apply_effect(mode.frames(), b"\xa3\x41\x9b", timeout)
+
+    async def _apply_effect(
+        self, frames: tuple[bytes, ...], upload_ack: bytes, timeout: float
+    ) -> None:
+        activation_ack = b"\x33\x05\x00"
+        pending = {activation_ack}
+        if len(frames) > 1:
+            pending.add(upload_ack)
+        eligible: set[bytes] = set()
+
+        def before_write(frame: bytes) -> None:
+            if frame[:2] == b"\xa3\xff":
+                eligible.add(upload_ack)
+            elif frame[:2] == b"\x33\x05":
+                eligible.add(activation_ack)
+
+        def matches(frame: bytes) -> bool:
+            key = frame[:3]
+            if key in eligible:
+                pending.discard(key)
+            return not pending
+
+        async with self._operation(timeout) as transport:
+            await self._request(
+                transport,
+                frames[0],
+                matches,
+                following=frames[1:],
+                before_write=before_write,
+            )
+
+    async def _read_bulb_count(self, transport: GoveeAesRc4V1) -> int:
+        frame = await self._request(
+            transport,
+            build_query_packet(0x40),
+            lambda reply: reply.startswith(b"\xaa\x40"),
+        )
+        count = int.from_bytes(frame[2:4], "big")
+        if not 1 <= count <= 56:
+            self._state = replace(self._state, bulb_count=None)
+            raise UnsupportedDeviceError("H702A bulb count does not fit its color mask")
+        self._state = replace(self._state, bulb_count=count)
+        return count
+
     async def _exchange(
         self, request: bytes, matches: Callable[[bytes], bool], timeout: float
     ) -> bytes:
+        async with self._operation(timeout) as transport:
+            return await self._request(transport, request, matches)
+
+    @asynccontextmanager
+    async def _operation(self, timeout: float) -> AsyncIterator[GoveeAesRc4V1]:
         self._validate_timeout(timeout)
         async with asyncio.timeout(timeout), self._lock:
             transport = self._transport
@@ -212,22 +379,35 @@ class H702AClient:
                 or self._receiver.done()
             ):
                 raise DeviceNotConnectedError("H702A encrypted session is closed")
+            yield transport
 
-            reply = asyncio.get_running_loop().create_future()
-            self._pending = (matches, reply)
-            try:
-                await transport.write(request)
-                return await reply
-            except BaseException:
-                self._await_fresh_link()
-                await self._close_preserving_error()
-                raise
-            finally:
-                self._pending = None
-                if reply.done() and not reply.cancelled():
-                    reply.exception()
-                else:
-                    reply.cancel()
+    async def _request(
+        self,
+        transport: GoveeAesRc4V1,
+        request: bytes,
+        matches: Callable[[bytes], bool],
+        *,
+        following: tuple[bytes, ...] = (),
+        before_write: Callable[[bytes], None] | None = None,
+    ) -> bytes:
+        reply = asyncio.get_running_loop().create_future()
+        self._pending = (matches, reply)
+        try:
+            for frame in (request, *following):
+                if before_write is not None:
+                    before_write(frame)
+                await transport.write(frame)
+            return await reply
+        except BaseException:
+            self._await_fresh_link()
+            await self._close_preserving_error()
+            raise
+        finally:
+            self._pending = None
+            if reply.done() and not reply.cancelled():
+                reply.exception()
+            else:
+                reply.cancel()
 
     async def _receive(self, transport: GoveeAesRc4V1) -> None:
         while True:
@@ -247,8 +427,12 @@ class H702AClient:
                 self._state = replace(self._state, power_state=power)
             if self._pending is not None:
                 matches, reply = self._pending
-                if not reply.done() and matches(frame):
-                    reply.set_result(frame)
+                if not reply.done():
+                    try:
+                        if matches(frame):
+                            reply.set_result(frame)
+                    except ValueError as error:
+                        reply.set_exception(error)
 
     def _await_fresh_link(self) -> None:
         if self._connection.is_connected and self._wait_for_link_loss is None:
@@ -281,3 +465,108 @@ class H702AClient:
     def _validate_timeout(timeout: float) -> None:
         if not isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite positive seconds")
+
+
+class _StatusBurst:
+    """Collect one AC 03 response without exposing a partial status stream."""
+
+    def __init__(self) -> None:
+        self._next_index = 0
+        self._packet_count = 0
+        self._last_length = 0
+        self._body = bytearray()
+
+    def feed(self, frame: bytes) -> bool:
+        if frame[0] != 0xAC:
+            return False
+        index = frame[1]
+        if self._next_index == 0:
+            if index != 0 or frame[5:7] != b"\x03\x00":
+                return False
+            self._packet_count = int.from_bytes(frame[2:4], "little")
+            self._last_length = frame[4]
+            max_last_length = 12 if self._packet_count == 1 else 17
+            if (
+                not 1 <= self._packet_count <= 256
+                or self._last_length > max_last_length
+            ):
+                raise ValueError("invalid H702A status header")
+            length = self._last_length if self._packet_count == 1 else 12
+            self._body.extend(frame[7 : 7 + length])
+        else:
+            last = self._next_index == self._packet_count - 1
+            if index != self._next_index and not (last and index == 0xFF):
+                raise ValueError("out-of-order H702A status fragment")
+            length = self._last_length if last else 17
+            self._body.extend(frame[2 : 2 + length])
+        self._next_index += 1
+        return self._next_index == self._packet_count
+
+    def update(self, state: H702AState) -> H702AState:
+        offset = 0
+        power = state.power_state
+        brightness = state.brightness_percent
+        firmware = state.firmware_version
+        mode = b""
+        sections: dict[int, tuple[bytes, ...]] = {}
+        while offset < len(self._body):
+            if offset + 2 > len(self._body):
+                raise ValueError("truncated H702A status field header")
+            tag, length = self._body[offset : offset + 2]
+            offset += 2
+            if offset + length > len(self._body):
+                raise ValueError("truncated H702A status field")
+            value = self._body[offset : offset + length]
+            offset += length
+            if tag == 0x01 and len(value) == 1 and value[0] in (0, 1):
+                power = bool(value[0])
+            elif tag == 0x04 and len(value) == 1 and value[0] <= 100:
+                brightness = value[0]
+            elif tag == 0x05:
+                mode = bytes(value)
+            elif tag == 0x07 and len(value) == 17 and value[0] == 0x10:
+                firmware = ".".join(f"{part:02d}" for part in value[9:12])
+            elif tag == 0xA5 and len(value) > 1 and (len(value) - 1) % 4 == 0:
+                sections[value[0]] = tuple(
+                    bytes(value[index + 1 : index + 4])
+                    for index in range(1, len(value), 4)
+                )
+
+        mode_code = mode[0] if mode else None
+        effect_code = None
+        stored_rgb = (
+            self._uniform_rgb(sections, state.bulb_count)
+            if state.bulb_count is not None
+            else None
+        )
+        if mode_code in (0x04, 0x0A) and len(mode) >= 3:
+            effect_code = int.from_bytes(mode[1:3], "little")
+        elif mode_code == 0x13 and len(mode) >= 2:
+            effect_code = mode[1]
+        return replace(
+            state,
+            power_state=power,
+            brightness_percent=brightness,
+            mode_code=mode_code,
+            effect_code=effect_code,
+            rgb=stored_rgb if mode_code == 0x15 else None,
+            stored_rgb=stored_rgb,
+            color_temperature_kelvin=None,
+            firmware_version=firmware,
+        )
+
+    @staticmethod
+    def _uniform_rgb(
+        sections: dict[int, tuple[bytes, ...]], count: int
+    ) -> tuple[int, int, int] | None:
+        colors: list[bytes] = []
+        for group in range(1, (count + 3) // 4 + 1):
+            expected = min(4, count - len(colors))
+            records = sections.get(group, ())
+            if len(records) < expected:
+                return None
+            colors.extend(records[:expected])
+        if len(set(colors)) != 1:
+            return None
+        red, green, blue = colors[0]
+        return red, green, blue

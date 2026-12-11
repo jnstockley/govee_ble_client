@@ -12,6 +12,7 @@ connections only when called; they do not choose a device or scan implicitly.
 | `GoveeScanner` | Standalone advertisement discovery; choose the intended device |
 | `GattConnection` | Own one handle per peripheral; connect, subscribe, disconnect |
 | `H5179Profile`, `H7126Profile` | Subscribe before queries, parse callbacks, merge recognized fields, match replies |
+| `H702AClient` | Supply a connected GATT handle and read state through the encrypted session |
 | `H7102Client` | Own a connected GATT handle, establish encryption, run one receiver, publish `fan.state` |
 | `GoveeAesRc4V1` | Advanced raw encrypted frames; prefer `H7102Client` for the fan |
 
@@ -94,6 +95,27 @@ H5179 uses the same pattern with `profile.io_uuid` for notifications,
 A measurement notification contains temperature/humidity; a battery reply
 contains battery percentage. Merge only non-`None` fields. No device timestamp
 is decoded: record your own receipt time if your app needs freshness.
+
+## Read H702A light state
+
+Pass the device obtained from the app's discovery service. The H702A client
+subscribes, completes encryption, and routes replies through an internal
+receiver. The caller owns the link and may use an injected connector.
+
+```python
+from govee_ble_client import DiscoveredDevice, H702AClient, H702AProfile, H702AState
+
+
+async def read_h702a_state(device: DiscoveredDevice) -> H702AState:
+    async with device.connect(services=(H702AProfile.service_uuid,)) as connection:
+        async with H702AClient(connection) as light:
+            return await light.read_state()
+```
+
+Use an explicit read after an acknowledged write when displaying observed
+state. After an uncertain write, reopen the GATT link before opening a new
+H702A session. See the [H702A API](API.md#h702a-client-and-state) for setters
+and supported scene inputs.
 
 ## Read H7102 state without counting replies
 

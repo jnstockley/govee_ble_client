@@ -59,9 +59,12 @@ def _crypt_frame(frame: bytes, key: bytes, *, decrypt: bool) -> bytes:
     block = aes_context.update(frame[:16]) + aes_context.finalize()
 
     # Govee runs a fresh RC4 stream for each packet's four-byte tail.
+    return block + _rc4_packet(frame[16:], key)
+
+
+def _rc4_packet(data: bytes, key: bytes) -> bytes:
     rc4 = Cipher(ARC4(key), mode=None).decryptor()
-    tail = rc4.update(frame[16:])
-    return block + tail
+    return rc4.update(data)
 
 
 class GoveeAesRc4V1:
@@ -181,11 +184,7 @@ class GoveeAesRc4V1:
                         self._connection, "add_disconnect_callback", None
                     )
                     if subscribe is not None:
-                        self._unsubscribe = subscribe(
-                            lambda: self._fail(
-                                DeviceNotConnectedError("GATT link disconnected")
-                            )
-                        )
+                        self._unsubscribe = subscribe(self._link_lost)
                     try:
                         async with asyncio.timeout(timeout):
                             # Set before awaiting: cancellation can occur after the
@@ -230,19 +229,32 @@ class GoveeAesRc4V1:
         GATT write; no reply or state confirmation is awaited. Delivery may be
         uncertain on cancellation, and application writes are never replayed.
         """
+        await self._write_application(frame, short=False)
+
+    async def write_short(self, frame: bytes) -> None:
+        """Encrypt and send a seven-byte stream frame with a sum-8 checksum."""
+        await self._write_application(frame, short=True)
+
+    async def _write_application(self, frame: bytes, *, short: bool) -> None:
         epoch = self._epoch
         async with self._lifecycle:
             key = self._session_key
             if not self.established or key is None:
                 raise RuntimeError("V1 encryption handshake has not completed")
             self._check_session(epoch)
-            if len(frame) != FRAME_LENGTH or xor_checksum(frame) != 0:
-                raise ValueError("frame must be a valid 20-byte XOR-checksummed packet")
-            await self._connection.write(
-                self._write_uuid,
-                _crypt_frame(frame, key, decrypt=False),
-                response=False,
-            )
+            if short:
+                if len(frame) != 7 or sum(frame[:-1]) & 0xFF != frame[-1]:
+                    raise ValueError(
+                        "frame must be a seven-byte sum-checksummed packet"
+                    )
+                encrypted = _rc4_packet(frame, key)
+            else:
+                if len(frame) != FRAME_LENGTH or xor_checksum(frame) != 0:
+                    raise ValueError(
+                        "frame must be a valid 20-byte XOR-checksummed packet"
+                    )
+                encrypted = _crypt_frame(frame, key, decrypt=False)
+            await self._connection.write(self._write_uuid, encrypted, response=False)
 
     def _check_session(self, epoch: int) -> None:
         if self._failure is not None:
@@ -314,17 +326,28 @@ class GoveeAesRc4V1:
             async with self._lifecycle:
                 await self._close_locked()
 
-    async def _close_locked(self) -> None:
-        self._fail(RuntimeError("encrypted session closed"))
+    def _link_lost(self) -> None:
+        # Notifications end with the GATT link. Do not stop a subscription
+        # through the same handle after its owner installs a replacement link.
+        self._notifications_started = False
+        self._cleanup_pending = False
+        self._remove_disconnect_callback()
+        self._fail(DeviceNotConnectedError("GATT link disconnected"))
+
+    def _remove_disconnect_callback(self) -> None:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+
+    async def _close_locked(self) -> None:
+        self._fail(RuntimeError("encrypted session closed"))
         started = self._notifications_started or self._cleanup_pending
         self._notifications_started = False
         if started and self._connection.is_connected:
             async with asyncio.timeout(5.0):
                 await self._connection.stop_notify(self._notify_uuid)
         self._cleanup_pending = False
+        self._remove_disconnect_callback()
 
     async def _write_with_public_key(self, frame: bytes) -> None:
         encrypted = _crypt_frame(frame, _GOVEE_V1_PUBLIC_KEY, decrypt=False)

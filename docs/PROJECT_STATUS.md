@@ -20,6 +20,34 @@ This library provides reusable asynchronous BLE discovery and GATT transport, sh
 - **Missing or unverified:** The current measurement response has no device timestamp. Historical records and their relative-time fields were not present in the H5179 capture. No state-changing controls are implemented; measurement and battery queries are GATT writes. Temperature-unit control is out of scope.
 - **Tool:** `examples/watch_h5179_ble.py`.
 
+### H702A Outdoor String Lights
+
+- **Firmware checked:** BLE firmware 01.02.17 on the supplied H702A.
+- **Verified with fresh BLE readback:** Power and brightness, two whole-string
+  RGB values, the tint written for 3400 K and 4000 K, Rainbow and Joyful
+  selection, Rhythm and Sway mode selection, and playback of four captured
+  DIY presets from a local catalog. The verifier checks restoration of the original reported power,
+  brightness, saved solid color, and active effect.
+- **Additional live checks on 01.02.17:** Selected-bulb RGB and brightness
+  preserved neighboring bulb values. Wave activated and reported its scene
+  code. Rhythm reported sensitivity 23 and 86 after separate connections.
+  The verifier exercised a disabled timer and both power-memory codes with
+  successful restoration. The verifier changed and restored disabled Sleep and
+  Wake settings, and the app capture shows both enable and disable writes. All
+  three Wave uploads were acknowledged and reported the Wave scene on reconnect.
+  Phone Mic GATT writes completed, with original effect, power, brightness,
+  and saved bulb records verified after reconnecting.
+- **Remaining scope:** The controller reports white-temperature tint as RGB and
+  reports Wave's scene code without its speed index. Other scene speed layouts,
+  additional music controls and visual audio response,
+  DreamView, and settings beyond power memory need separate evidence. Sibling
+  models still need their own verification.
+- [ ] Revisit loading custom DIY presets from the H702A over BLE at connection
+  time. Look for a controller query that returns the inventory, including
+  names and animation data. The captures show the active preset code in status
+  and the app uploading each selected preset. See the
+  [H702A capture audit](PROTOCOL_EVIDENCE.md#h702a-outdoor-string-lights).
+
 ### H7102 Tower Fan
 
 - **Implemented and manually exercised:** AES/RC4 V1 session setup; power; Normal, Sleep, Nature, and Custom mode reads/writes; fan speed reads and writes; panel display on/off; global oscillation command; Custom schedule query and writer. The verifier supports reconnecting after an interactive pause.

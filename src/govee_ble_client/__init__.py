@@ -20,6 +20,16 @@ from pathlib import Path
 from .device import ConnectionStrategy, DiscoveredDevice, GattConnection
 from .encryption import GoveeAesRc4V1
 from .profiles import (
+    H702ABulbState,
+    H702AClient,
+    H702ADiyEffect,
+    H702AMusicMode,
+    H702AProfile,
+    H702AScene,
+    H702ASleepSettings,
+    H702AState,
+    H702ATimerSlot,
+    H702AWakeSettings,
     H5179Notification,
     H5179Profile,
     H7102Client,
@@ -34,6 +44,7 @@ from .profiles import (
     H7126Mode,
     H7126Notification,
     H7126Profile,
+    parse_h702a_scenes,
 )
 from .protocol import (
     GoveeNotification,
@@ -54,6 +65,16 @@ __all__ = [
     "GoveeAesRc4V1",
     "GoveeNotification",
     "GoveeScanner",
+    "H702ABulbState",
+    "H702AClient",
+    "H702ADiyEffect",
+    "H702AMusicMode",
+    "H702AProfile",
+    "H702AScene",
+    "H702ASleepSettings",
+    "H702AState",
+    "H702ATimerSlot",
+    "H702AWakeSettings",
     "H5179Notification",
     "H5179Profile",
     "H7102Client",
@@ -71,6 +92,7 @@ __all__ = [
     "build_command_packet",
     "build_packet",
     "build_query_packet",
+    "parse_h702a_scenes",
     "parse_notification",
 ]
 try:

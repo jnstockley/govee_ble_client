@@ -7,6 +7,115 @@ firmware. For application setup and lifecycle handling, start with the
 for the current verification limits. Hardware tools below are manual and can
 hold or change physical devices as described.
 
+## H702A outdoor string lights
+
+The H702A uses the Govee service ending in `1910`, notifications on `2b10`,
+writes without response on `2b11`, and the V1 encrypted transport. The
+capture shows `AA 40` for bulb count and a multi-frame `AC 03` status response.
+The supplied string reported 15 bulbs. Its whole-string color mask starts
+with `ff 7f`; the implementation builds the mask from the current link's count.
+The tested device also returned the color groups for `AC 03 02 41 a5`.
+
+The public H702A catalog returned 119 entries. Rainbow matched a single
+activation write. Joyful's catalog matches the captured activation code and
+all 133 uploaded parameter bytes. A second app capture matches all 109
+uploaded parameter bytes for Wave, a version 0 RGBIC entry. Saved DIY effects use caller-supplied
+parameters and a different activation subtype. The built-in Christmas scene
+and the saved Christmas DIY effect have different codes.
+
+On BLE firmware 01.02.17, automated live acceptance passed for power and
+brightness with original values restored. Fresh connections also reported the
+two tested solid RGB values, the expected tints for 3400 K and 4000 K,
+Rainbow, Joyful, Rhythm and Sway selection, and two saved DIY presets.
+White temperature returned the RGB tint without a separate observed Kelvin
+value. The music test checks selected mode by BLE readback. Response to sound
+still needs an in-person check.
+
+The verifier is read-only by default. Supply `--exercise` to temporarily
+change power and brightness on a single selected H702A. To repeat the color
+and effect cases, use `--effects --catalog H702A.json --diy-file local-effects.json`.
+The catalog file is the raw JSON from the
+[Govee H702A entry](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H702A).
+The local DIY file is a JSON array with an integer `code` and a Base64
+`parameters` string per item. Add a `name` to select a preset by name.
+With `--diy-file presets.diy.local.json`, use `--list-diy` to list local names or
+`--apply-diy 'Name'` to play one and check the controller's active DIY code.
+Keep personal effects and raw captures local.
+The verifier requires the starting scene to be Rainbow, Joyful, or Wave,
+or the starting DIY effect to be in the supplied file, so it can reapply it at the
+end. It also restores and verifies the
+uniform saved RGB values and original brightness. The optional catalog cases
+exercise Rainbow, Joyful, and Wave. Use `--settings` to exercise and restore
+one disabled timer and the power-memory setting.
+Use `--transitions` to change and restore the duration and minute with Sleep
+and Wake disabled. Use `--wave-speed --catalog H702A.json --diy-file local-effects.json`
+with a supplied DIY active to check all three Wave uploads and restore the
+original DIY while leaving the saved bulb records alone. Use `--phone-mic`
+to send a two-color sequence and verify that the original saved settings
+still match. Light output during the sequence requires observation. A transient setup failure gets one retry before
+any test command is sent. The settings-page capture ends with `AA 41`
+and a response containing `02`; an isolated settings change is still needed
+to map the raw codes to their app labels.
+
+### Govee Home feature coverage
+
+| App feature | H702A library status and next evidence |
+| --- | --- |
+| Power, brightness, whole-string RGB and white temperature | Live-verified. Firmware reported the RGB tint for white-temperature writes. |
+| Per-bulb color and brightness | The second capture shows single-bulb mask `01 00` and noncontiguous mask `02 40` in the RGB command. A live `33 05 15 02` masked brightness write changed the selected bulb only. A5 readback confirmed saved color and brightness, with neighbors preserved. |
+| Built-in scenes | Rainbow and Joyful passed live. The second capture matches all 109 catalog bytes of Wave, the version 0 RGBIC case. Its upload uses the same A3 channel as Joyful, and the device reported Wave after a fresh connection. The third capture matches all three catalog speed steps. The edits affect offsets 50, 77, and 104 of Wave's 109-byte payload. Hardware acknowledged all three uploads and reported Wave after reconnecting. The reply does not expose the speed index, so visual speed remains unmeasured. |
+| Music | Rhythm and Sway selection passed live. The second capture records Rhythm sensitivity writes with values 23 and 86 using the same parameter position. During live testing, the status mode record returned both values after reconnecting. The third capture shows 171 Phone Mic writes at roughly 20 Hz after the user switched sources. Each was seven bytes using fresh RC4 with the session key. All decrypt to `A5 02 83 R G B checksum`, with an additive 8-bit checksum. The app sends RGB values from its audio processing. No separate source selection write or acknowledgement was observed. A live two-color check completed 40 writes and confirmed the saved settings were intact on reconnect. Other music effects and the app's audio-to-color algorithm still need evidence. |
+| DIY and snapshots | Saved-effect playback passed for two imported effects. Every captured DIY selection includes an A3 parameter upload, followed by activation. During live read-only testing with a DIY active, the app's observed `AA A3` query returned an all-zero payload twice, matching eight replies in the app captures. Startup status reports the active DIY code. A query that enumerates personal presets or retrieves their names and parameters from the controller remains unverified. In the fourth capture, the app displayed all four entries in the Default group with Internet access off before any preset was selected. No BLE inventory response preceded the July 4th and Christmas uploads. The fifth capture contains byte-exact uploads for all four existing presets. |
+| Timers | `AA 23 FF` reads four slots. Captured slot 0 writes use `33 23 00 81 17 11 80` and `33 23 00 01 17 11 80` for the same 23:17 record. Bit `0x80` changes with enable. Action and repeat bits are preserved. A disabled slot changed and restored successfully on hardware. Direct Sleep and Wake reads (`AA 11` and `AA 12`) matched startup status. The third trace shows Sleep start/stop with enable codes 1/0 and duplicate duration bytes, and Wake enable/disable with codes 1/0. Direct BLE tests changed and restored disabled Sleep duration and Wake minute. The captured write format clears the stored custom transition color. |
+| Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. The second trace contains `33 41 02 01` and `33 41 02 00` plus acknowledgements. Both captured codes passed a live write and reconnect readback. Their app labels still need confirmation. |
+| DreamView, provisioning, Matter, app automations | Govee advertises features beyond single-device lighting control. Identify which actions require a phone, other devices, a network, or an account before designing library support. Preserve local BLE for basic control. |
+
+In all five captures, none of the H702A-to-phone replies included the four
+known preset names, the Default group name, or the captured animation
+payloads. All 13 `AA A3` replies had zero-filled payloads. The reassembled
+`AC 03` startup status reports one active mode and its effect code when
+applicable. The `AB` startup reads have the same reply layout across the
+captures, and the direct ATT read is for the device name (`2A00`).
+In the fifth capture, each of the four selections starts with a phone-to-light
+`A3` upload before activation. The light returns upload and activation
+acknowledgements. This establishes the direction of the captured preset data.
+Whether another controller query can enumerate presets remains unknown.
+
+The sixth capture compares reconnecting with and without Internet access
+after a preset was created on another phone. The user reported that
+`Testing` appeared only after Wi-Fi was enabled. Both encrypted BLE sessions
+reported the same active DIY code (27). All five `AA A3` replies were
+zero-filled, and neither session included a preset list or a DIY upload.
+The active code alone does not identify `Testing`. The Bluetooth trace
+does not show the Wi-Fi request. The app library is consistent with an
+account sync, followed by local BLE playback when a preset is selected.
+The `govee-ble-local` source identifies `AA A3` as the gradual-transition
+flag query.
+
+Govee documents scenes, DIY creation, scheduling, and DreamView for the
+H702A family. Its manual also documents phone pairing and Matter setup.
+The app review shows the timer and two microphone sources. The protocol
+reference describes an account-derived Part layout for this model family
+and is a starting point for interpreting the raw records. Govee documents a
+cloud endpoint to list saved DIY effects for supported models and directs
+users to the app for authoring. Availability on this H702A and the online
+save path are unverified.
+
+- [Govee H702A product page](https://us.govee.com/products/govee-outdoor-s14-bulb-string-lights-2)
+- [Govee H702A manual](https://govee-oss-public.oss-us-east-1.aliyuncs.com/prod/permanent-directory/skuDescriptionFile/H702A.pdf)
+- [Govee documented DIY scene query](https://developer.govee.com/reference/get-light-scene)
+- [Govee instructions for authoring scenes](https://developer.govee.com/reference/control-you-devices)
+- [Independent H6199 Phone Mic frame analysis](https://github.com/teh-hippo/ha-govee-led-ble/commit/3a50864)
+- [Review with Govee Home screenshots](https://techbit.pt/en/govee-smart-outdoor-s14-bulb-string-lights-2-review/)
+- [govee-ble-local protocol reference](https://pypi.org/project/govee-ble-local/)
+- [govee-ble-local model notes](https://data.safetycli.com/packages/pypi/govee-ble-local/changelog?page=1)
+- [H617A scene timing implementation](https://github.com/algrym/govee-ble-h617a#scene-speed-control)
+
+Run `PYTHONPATH=src python examples/verify_h702a_ble.py --check-readbacks` to
+check the records over BLE without changing a setting. With Rhythm already
+active, `--rhythm` checks sensitivities 23 and 86 through fresh connections
+and restores the previously reported value.
+
 ## H7126 air purifier
 
 The H7126 manual describes Bluetooth as part of Govee Home app pairing and

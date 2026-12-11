@@ -219,6 +219,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 *.pklg
+*.diy.local.json
 
 # macOS Finder metadata
 .DS_Store

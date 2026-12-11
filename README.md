@@ -71,6 +71,7 @@ Home Assistant integrations should use its shared discovery instead of starting
 | --- | --- | --- |
 | H5179 thermo-hygrometer | `H5179Profile` | Temperature in Celsius/Fahrenheit, humidity, battery queries and notification parsing |
 | H7126 air purifier | `H7126Profile` | Power, Sleep/Low/High/Custom modes, three-part Custom schedule, display, filter life and reset |
+| H702A outdoor string lights | `H702AClient` | Encrypted BLE power, brightness, whole-string RGB and white temperature, catalog scenes, saved DIY playback, and captured music presets |
 | H7102 tower fan | `H7102Client` | Encrypted session, power, work mode, speed, display, global oscillation, Custom schedule, merged state |
 
 H5179 and H7126 profiles are stateless: your app subscribes, requests values,
@@ -97,6 +98,19 @@ adapters and proxies without adding a framework dependency. See the
 [Home Assistant recipe](docs/APP_INTEGRATION.md#home-assistant-custom-integrations).
 
 ## Manual monitors and verifiers
+
+Inspect an H702A over BLE without changing its settings:
+
+```sh
+PYTHONPATH=src python examples/verify_h702a_ble.py
+```
+
+The verifier's `--exercise` runs power and brightness acceptance against the
+selected light. `--effects` also covers color, music selection, and supplied
+scene or DIY data. Both modes check results after reconnecting and restore
+settings. See the [H702A hardware notes](docs/PROTOCOL_EVIDENCE.md#h702a-outdoor-string-lights)
+for inputs and verification limits.
+
 
 Run repository examples from the repository root after installing development
 dependencies. The multi-device monitor scans once and polls up to five matching

@@ -8,6 +8,7 @@ import json
 from base64 import b64decode
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from govee_ble_client import (
@@ -20,6 +21,7 @@ from govee_ble_client import (
     H702AProfile,
     H702AScene,
     H702AState,
+    H702ATimerSlot,
     parse_h702a_scenes,
 )
 from govee_ble_client.exceptions import DeviceNotConnectedError
@@ -56,12 +58,13 @@ async def check_readbacks(device: DiscoveredDevice) -> dict[str, bool]:
     """Check reported bulb, timer, and power-memory records without changing settings."""
     async with _light(device) as light:
         state = await light.read_state()
+        slots = await light.read_timer_slots()
         await light.read_power_memory_mode()
     return {
         "bulb records": state.bulbs is not None
         and len(state.bulbs) == state.bulb_count
         and all(bulb.brightness_percent is not None for bulb in state.bulbs),
-        "timer slots": state.timer_slots is not None and len(state.timer_slots) == 4,
+        "timer slots": len(slots) == 4,
         "power memory record": True,
     }
 
@@ -110,6 +113,58 @@ async def exercise_basics(device: DiscoveredDevice) -> dict[str, bool]:
     }
 
 
+async def _settings(device: DiscoveredDevice) -> tuple[tuple[H702ATimerSlot, ...], int]:
+    async with _light(device) as light:
+        return await light.read_timer_slots(), await light.read_power_memory_mode()
+
+
+async def exercise_settings(device: DiscoveredDevice) -> dict[str, bool]:
+    """Change one disabled timer and the power-memory code, then restore both."""
+    slots, memory = await _settings(device)
+    disabled = next(
+        (
+            (index, slot)
+            for index, slot in enumerate(slots)
+            if not slot.enabled and 0 <= slot.hour <= 23 and 0 <= slot.minute <= 59
+        ),
+        None,
+    )
+    if disabled is None or memory not in (0, 1):
+        raise RuntimeError(
+            "Settings test requires a restorable disabled timer and power-memory code"
+        )
+    index, original = disabled
+    changed = replace(original, minute=(original.minute + 1) % 60)
+    try:
+        await _write(device, lambda light: light.set_timer_slot(index, changed))
+        observed_slots, _ = await _settings(device)
+        timer_ok = observed_slots == slots[:index] + (changed,) + slots[index + 1 :]
+    finally:
+        await _write(device, lambda light: light.set_timer_slot(index, original))
+        restored_slots, _ = await _settings(device)
+        if restored_slots != slots:
+            raise RuntimeError(
+                "Could not verify restoration of the original H702A timer slots"
+            )
+
+    try:
+        await _write(device, lambda light: light.set_power_memory_mode(1 - memory))
+        _, observed_memory = await _settings(device)
+    finally:
+        await _write(device, lambda light: light.set_power_memory_mode(memory))
+        _, restored_memory = await _settings(device)
+        if restored_memory != memory:
+            raise RuntimeError(
+                "Could not verify restoration of the original H702A power memory"
+            )
+    return {
+        "timer slot": timer_ok,
+        "timer restore": True,
+        "power memory": observed_memory == 1 - memory,
+        "power memory restore": True,
+    }
+
+
 async def exercise_effects(
     device: DiscoveredDevice,
     scenes: tuple[H702AScene, ...],
@@ -140,6 +195,19 @@ async def exercise_effects(
 
             await _write(device, set_rgb)
             results[f"RGB {rgb}"] = (await inspect(device)).rgb == rgb
+
+        bulbs = (await inspect(device)).bulbs
+        results["selected bulb RGB"] = False
+        if bulbs is not None and len(bulbs) >= 3:
+            selected = (0, len(bulbs) - 1)
+            blue = (0, 0, 255)
+            await _write(device, lambda light: light.set_bulbs_rgb(selected, *blue))
+            changed_bulbs = (await inspect(device)).bulbs
+            expected = tuple(
+                replace(bulb, rgb=blue) if index in selected else bulb
+                for index, bulb in enumerate(bulbs)
+            )
+            results["selected bulb RGB"] = changed_bulbs == expected
 
         for kelvin, tint in ((3400, (255, 198, 130)), (4000, (255, 213, 161))):
 
@@ -246,15 +314,21 @@ async def _run(args: argparse.Namespace) -> int:
             )
         ),
     )
-    if len(devices) != 1:
-        print(
-            f"Expected one matching H702A, found {len(devices)}. Select with --address."
-        )
+    if not devices:
+        print("No matching H702A advertised over Bluetooth.")
+        return 2
+    if len(devices) > 1:
+        print(f"Found {len(devices)} H702As. Select one with --address.")
         return 2
     if args.check_readbacks:
         report = await check_readbacks(devices[0])
         for record, passed in report.items():
             print(f"{record}: {'pass' if passed else 'fail'}")
+        return 0 if all(report.values()) else 1
+    if args.settings:
+        report = await exercise_settings(devices[0])
+        for case, passed in report.items():
+            print(f"{case}: {'pass' if passed else 'fail'}")
         return 0 if all(report.values()) else 1
     if args.effects or args.exercise:
         firmware = args.firmware or (await inspect(devices[0])).firmware_version
@@ -268,7 +342,7 @@ async def _run(args: argparse.Namespace) -> int:
                     for scene in parse_h702a_scenes(
                         json.loads(args.catalog.read_text())
                     )
-                    if scene.name in ("Rainbow", "Joyful")
+                    if scene.name in ("Rainbow", "Joyful", "Wave")
                 )
             diy_effects = ()
             if args.diy_file:
@@ -307,6 +381,11 @@ def main() -> int:
         "--check-readbacks",
         action="store_true",
         help="Check bulb records, timer slots, and power-memory readback without changing settings.",
+    )
+    acceptance.add_argument(
+        "--settings",
+        action="store_true",
+        help="Change a disabled timer and power-memory mode, then restore both.",
     )
     acceptance.add_argument(
         "--effects",

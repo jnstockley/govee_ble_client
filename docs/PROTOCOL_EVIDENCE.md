@@ -18,8 +18,8 @@ The tested device also returned the color groups for `AC 03 02 41 a5`.
 
 The public H702A catalog returned 119 entries. Rainbow matched a single
 activation write. Joyful's catalog matches the captured activation code and
-all 133 uploaded parameter bytes. Version 0 entries with parameters have
-a separate validation requirement. Saved DIY effects use caller-supplied
+all 133 uploaded parameter bytes. A second app capture matches all 109
+uploaded parameter bytes for Wave, a version 0 RGBIC entry. Saved DIY effects use caller-supplied
 parameters and a different activation subtype. The built-in Christmas scene
 and the saved Christmas DIY effect have different codes.
 
@@ -38,26 +38,27 @@ The catalog file is the raw JSON from the
 [Govee H702A entry](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H702A).
 The local DIY file is a JSON array with an integer `code` and a Base64
 `parameters` string per item. Keep personal effects and raw captures local.
-The verifier requires the starting scene to be Rainbow or Joyful, or the
-starting DIY effect to be in the supplied file, so it can reapply it at the
+The verifier requires the starting scene to be Rainbow, Joyful, or Wave,
+or the starting DIY effect to be in the supplied file, so it can reapply it at the
 end. It also restores and verifies the
 uniform saved RGB values and original brightness. The optional catalog cases
-exercise Rainbow and Joyful. A transient setup failure gets one retry before
+exercise Rainbow, Joyful, and Wave. Use `--settings` to exercise and restore
+one disabled timer and the power-memory setting. A transient setup failure gets one retry before
 any test command is sent. The settings-page capture ends with `AA 41`
 and a response containing `02`; an isolated settings change is still needed
-to confirm its meaning.
+to map the raw codes to their app labels.
 
 ### Govee Home feature coverage
 
 | App feature | H702A library status and next evidence |
 | --- | --- |
 | Power, brightness, whole-string RGB and white temperature | Live-verified. Firmware reported the RGB tint for white-temperature writes. |
-| Per-bulb color and brightness | The captured A5 records provide ordered saved bulb colors and brightness. A partial mask still needs a labelled app capture or a live comparison showing that adjacent bulbs retain their saved values. |
-| Built-in scenes | Rainbow and Joyful passed live. The upstream scene encoder chooses the A3 upload from scene type and the device's supported protocols. A populated catalog version 0 scene such as Wave still needs a H702A capture or controlled playback verification. Adjustable scene speed needs an isolated change. |
-| Music | Rhythm and Sway selection passed live at the captured parameters. Sensitivity, other effects, microphone source, and phone audio streaming require additional app evidence. |
+| Per-bulb color and brightness | The second capture shows single-bulb mask `01 00` and noncontiguous mask `02 40` in the RGB command. The A5 records provide saved brightness per bulb. Individual brightness writes need separate evidence. |
+| Built-in scenes | Rainbow and Joyful passed live. The second capture matches all 109 catalog bytes of Wave, the version 0 RGBIC case. Its upload uses the same A3 channel as Joyful. Adjustable scene speed needs an isolated change. |
+| Music | Rhythm and Sway selection passed live. The second capture records Rhythm sensitivity writes with values 23 and 86 using the same parameter position. Other effects, microphone source, and phone audio streaming require additional app evidence. |
 | DIY and snapshots | Saved-effect playback passed for two imported effects. Creating and editing effects, retrieving personal presets, and any app or account workflow need separate evidence. |
-| Timers | Startup contains the all-slots record with four time pairs and raw flags. A labelled timer add and remove can establish write bytes and how enabled, repeat, and on/off are encoded. |
-| Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. Upstream identifies this record shape as power memory. Toggle the corresponding app option to map its labels and verify writing. |
+| Timers | `AA 23 FF` reads four slots. Captured slot 0 writes use `33 23 00 81 17 11 80` and `33 23 00 01 17 11 80` for the same 23:17 record. Bit `0x80` changes with enable. Action and repeat bits are preserved. Sleep and wake-up settings need their own write evidence. |
+| Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. The second trace contains `33 41 02 01` and `33 41 02 00` plus acknowledgements. Both captured codes are exposed without assigning UI labels. |
 | DreamView, provisioning, Matter, app automations | Govee advertises features beyond single-device lighting control. Identify which actions require a phone, other devices, a network, or an account before designing library support. Preserve local BLE for basic control. |
 
 Govee documents scenes, DIY creation, scheduling, and DreamView for the
@@ -73,9 +74,8 @@ and is a starting point for interpreting the raw records.
 - [govee-ble-local model notes](https://data.safetycli.com/packages/pypi/govee-ble-local/changelog?page=1)
 
 Run `PYTHONPATH=src python examples/verify_h702a_ble.py --check-readbacks` to
-check the new records over BLE without changing a setting. The bulb records,
-timer layout, and settings query were checked offline against the existing
-capture. A fresh hardware run for these API additions is pending.
+check the new records over BLE without changing a setting. The readbacks and new write frames were checked offline against the updated
+capture. A fresh library-driven hardware run for these additions is pending.
 
 ## H7126 air purifier
 

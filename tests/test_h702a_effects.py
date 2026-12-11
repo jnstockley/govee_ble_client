@@ -37,3 +37,30 @@ def test_populated_version_zero_is_rejected_before_activation():
 
     with pytest.raises(UnsupportedDeviceError):
         H702AScene("Unverified", 22, 0, bytes(32)).frames()
+
+
+def test_wave_v0_rgbic_upload_uses_captured_header_and_activation():
+    payload = bytes(range(109))
+    frames = H702AScene("Wave test data", 14074, 0, payload, scene_type=2).frames()
+    assert [frame[1] for frame in frames[:-1]] == [0, 1, 2, 3, 4, 5, 255]
+    assert frames[0][:5] == bytes.fromhex("a300010702")
+    assert (
+        frames[0][5:19]
+        + b"".join(frame[2:19] for frame in frames[1:6])
+        + frames[6][2:12]
+        == payload
+    )
+    assert frames[-1] == bytes.fromhex("330504fa360000000000000000000000000000fe")
+
+
+def test_version_one_catalog_entry_keeps_existing_upload_behavior():
+    scene = H702AScene("Legacy version one", 22, 1, bytes(31), scene_type=3)
+    assert scene.frames()[0][:5] == bytes.fromhex("a300010202")
+
+
+def test_custom_sway_sensitivity_requires_model_evidence():
+    from govee_ble_client import H702AMusicMode
+    from govee_ble_client.exceptions import UnsupportedDeviceError
+
+    with pytest.raises(UnsupportedDeviceError):
+        H702AMusicMode.SWAY.frames(sensitivity=23)

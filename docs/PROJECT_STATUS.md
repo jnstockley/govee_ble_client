@@ -28,10 +28,15 @@ This library provides reusable asynchronous BLE discovery and GATT transport, sh
   selection, Rhythm and Sway mode selection, and playback of the two captured
   DIY presets. The verifier checks restoration of the original reported power,
   brightness, saved solid color, and active effect.
+- **Added from the second app capture:** Selected-bulb RGB, Wave and other
+  version 0 RGBIC catalog entries, adjustable Rhythm sensitivity, timer slot
+  reads and writes, and power-memory mode codes 0 and 1. The frame encodings
+  have offline tests. Fresh library-driven hardware acceptance is pending.
 - **Remaining scope:** The device reported white-temperature tint as RGB.
-  Audio response and additional music parameters need separate checks.
-  Populated version 0 scenes, personal DIY editing and retrieval, settings,
-  segment controls, and sibling models still need operation-specific evidence.
+  Individual brightness writes, wake and sleep controls, adjustable scene
+  speed, additional music controls and audio response, DIY authoring and
+  retrieval, DreamView, and app settings beyond power memory need separate
+  evidence. Sibling models still need their own verification.
 
 ### H7102 Tower Fan
 

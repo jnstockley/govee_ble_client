@@ -729,3 +729,109 @@ def test_power_memory_matches_settings_record_subtype(encrypted_session, run_asy
             assert await light.read_power_memory_mode() == 0
 
     run_async(check())
+
+
+def test_bulb_write_matches_captured_noncontiguous_mask(encrypted_session, run_async):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(build_packet(0xAA, 0x40, b"\x00\x0f\x0f"))
+            elif request[:2] == b"\x33\x05":
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.set_bulbs_rgb((1, 14), 255, 127, 0)
+            writes = connection.transports[0].writes
+            assert (await writes.get())[:2] == b"\xaa\x40"
+            assert await writes.get() == bytes.fromhex(
+                "33051501ff7f00000000000002400000000000e0"
+            )
+            with pytest.raises(ValueError):
+                await light.set_bulbs_rgb((15,), 255, 0, 0)
+            assert writes.empty()
+
+    run_async(check())
+
+
+@pytest.mark.parametrize("indices", [(), (-1,), (True,)])
+def test_rejects_invalid_bulb_selection_before_io(
+    encrypted_session, run_async, indices
+):
+    async def check():
+        light, connection = encrypted_session()
+        async with light:
+            with pytest.raises(ValueError):
+                await light.set_bulbs_rgb(indices, 255, 0, 0)
+            assert connection.transports[0].writes.empty()
+
+    run_async(check())
+
+
+def test_timer_and_power_memory_writes_use_captured_settings_frames(
+    encrypted_session, run_async
+):
+    from govee_ble_client import H702ATimerSlot, build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:3] == b"\xaa\x23\xff":
+                transport.replies.put_nowait(
+                    build_packet(
+                        0xAA, 0x23, bytes.fromhex("ff01171180000000800000008000000080")
+                    )
+                )
+            elif request[0] == 0x33:
+                transport.replies.put_nowait(build_packet(0x33, request[1]))
+
+        connection.on_write = reply
+        async with light:
+            slots = await light.read_timer_slots()
+            assert slots[0] == H702ATimerSlot(23, 17, 1, 0x80)
+            assert slots[0].enabled is False
+            await light.set_timer_slot(0, H702ATimerSlot(23, 17, 0x81, 0x80))
+            await light.set_timer_slot(0, slots[0])
+            await light.set_power_memory_mode(1)
+            await light.set_power_memory_mode(0)
+            writes = connection.transports[0].writes
+            assert [(await writes.get()).hex() for _ in range(5)] == [
+                "aa23ff0000000000000000000000000000000076",
+                "3323008117118000000000000000000000000017",
+                "3323000117118000000000000000000000000097",
+                "3341020100000000000000000000000000000071",
+                "3341020000000000000000000000000000000070",
+            ]
+
+    run_async(check())
+
+
+@pytest.mark.parametrize(
+    ("sensitivity", "expected"),
+    [
+        (23, "3305130317000000000000000000000000000031"),
+        (86, "3305130356000000000000000000000000000070"),
+    ],
+)
+def test_rhythm_sensitivity_matches_two_captured_values(
+    encrypted_session, run_async, sensitivity, expected
+):
+    from govee_ble_client import H702AMusicMode, build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, _):
+            transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.set_music_mode(H702AMusicMode.RHYTHM, sensitivity=sensitivity)
+            assert (await connection.transports[0].writes.get()).hex() == expected
+
+    run_async(check())

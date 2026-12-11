@@ -19,6 +19,7 @@ class H702AScene:
     code: int
     command_version: int
     parameters: bytes
+    scene_type: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
@@ -39,7 +40,8 @@ class H702AScene:
         )
         if self.command_version == 0 and not self.parameters:
             return (activation,)
-        if self.command_version != 1 or not self.parameters:
+        rgbic_v0 = self.scene_type == 2 and self.command_version == 0
+        if not self.parameters or not (rgbic_v0 or self.command_version == 1):
             raise UnsupportedDeviceError("H702A scene format has not been verified")
         return (*_upload_frames(0x02, self.parameters), activation)
 
@@ -57,15 +59,23 @@ def parse_h702a_scenes(document: Mapping[str, object]) -> tuple[H702AScene, ...]
                 code = effect.get("sceneCode")
                 version = effect.get("cmdVersion")
                 encoded = effect.get("scenceParam")
+                scene_type = effect.get("sceneType")
                 if (
                     not isinstance(name, str)
                     or type(code) is not int
                     or type(version) is not int
                     or not isinstance(encoded, str)
+                    or (scene_type is not None and type(scene_type) is not int)
                 ):
                     raise ValueError("invalid H702A catalog scene entry")
                 scenes.append(
-                    H702AScene(name, code, version, b64decode(encoded, validate=True))
+                    H702AScene(
+                        name,
+                        code,
+                        version,
+                        b64decode(encoded, validate=True),
+                        scene_type,
+                    )
                 )
     return tuple(scenes)
 
@@ -128,14 +138,20 @@ class H702AMusicMode(str, Enum):
     RHYTHM = "rhythm"
     SWAY = "sway"
 
-    def frames(self) -> tuple[bytes, ...]:
-        """Encode the preset at the settings observed in Govee Home."""
+    def frames(self, *, sensitivity: int = 99) -> tuple[bytes, ...]:
+        """Encode the preset with the supplied sensitivity."""
+        if type(sensitivity) is not int or not 1 <= sensitivity <= 100:
+            raise ValueError("H702A music sensitivity must be from 1 to 100")
         if self is H702AMusicMode.RHYTHM:
-            return (build_command_packet(0x05, b"\x13\x03\x63"),)
+            return (build_command_packet(0x05, bytes((0x13, 0x03, sensitivity))),)
+        if sensitivity != 99:
+            raise UnsupportedDeviceError(
+                "Only sensitivity 99 is captured for H702A Sway"
+            )
         color_cycle = bytes.fromhex(
             "9b 07 ff 00 00 ff 7f 00 ff ff 00 00 ff 00 00 00 ff 00 ff ff 8b 00 ff"
         )
         return (
             *_upload_frames(0x41, color_cycle),
-            build_command_packet(0x05, b"\x13\x9b\x63\x00\x01\xff"),
+            build_command_packet(0x05, bytes((0x13, 0x9B, sensitivity, 0, 1, 0xFF))),
         )

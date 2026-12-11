@@ -103,17 +103,29 @@ def test_effect_verifier_refuses_unrestorable_mode(fake_h702a, run_async):
 
 
 def test_effect_verifier_restores_preexisting_diy(fake_h702a, run_async, monkeypatch):
-    from govee_ble_client import H702ADiyEffect, H702AScene
+    from dataclasses import replace
+
+    from govee_ble_client import H702ABulbState, H702ADiyEffect, H702AScene
 
     device, state, writes, _ = fake_h702a
     state.mode_code, state.effect_code = 0x0A, 236
     state.rgb = None
+    state.bulbs = (H702ABulbState((255, 127, 0), 100),) * 15
     state.color_temperature_kelvin = None
 
     async def write(_, action):
         class Client:
             async def set_rgb(self, red, green, blue):
                 state.stored_rgb = state.rgb = (red, green, blue)
+                state.bulbs = tuple(
+                    replace(bulb, rgb=state.rgb) for bulb in state.bulbs
+                )
+
+            async def set_bulbs_rgb(self, indices, red, green, blue):
+                state.bulbs = tuple(
+                    replace(bulb, rgb=(red, green, blue)) if index in indices else bulb
+                    for index, bulb in enumerate(state.bulbs)
+                )
 
             async def set_color_temperature(self, kelvin):
                 state.stored_rgb = state.rgb = {
@@ -121,7 +133,7 @@ def test_effect_verifier_restores_preexisting_diy(fake_h702a, run_async, monkeyp
                     4000: (255, 213, 161),
                 }[kelvin]
 
-            async def set_music_mode(self, mode):
+            async def set_music_mode(self, mode, *, sensitivity=99):
                 state.mode_code = 0x13
                 state.effect_code = {"rhythm": 3, "sway": 0x9B}[mode.value]
 
@@ -144,7 +156,7 @@ def test_effect_verifier_restores_preexisting_diy(fake_h702a, run_async, monkeyp
             device, (H702AScene("Rainbow", 22, 0, b""),), diy
         )
     )
-    assert len(report) == 10
+    assert len(report) == 11
     assert all(report.values())
     assert writes[-1] == 236
 
@@ -218,9 +230,68 @@ def test_extended_readback_check_treats_power_memory_zero_as_a_value(
         H702AClient, "read_power_memory_mode", read_memory, raising=False
     )
 
+    async def read_slots(_):
+        return state.timer_slots
+
+    monkeypatch.setattr(H702AClient, "read_timer_slots", read_slots, raising=False)
+
     assert run_async(verify_h702a_ble.check_readbacks(device)) == {
         "bulb records": True,
         "timer slots": True,
         "power memory record": True,
     }
     assert writes == []
+
+
+@pytest.mark.parametrize("restore_succeeds", [True, False])
+def test_settings_verifier_mutates_only_disabled_slot_and_restores_exact_values(
+    fake_h702a, run_async, monkeypatch, restore_succeeds
+):
+    from examples.verify_h702a_ble import H702AClient
+    from govee_ble_client import H702ATimerSlot
+
+    device, _, writes, _ = fake_h702a
+    slots = [H702ATimerSlot(0, 0, 0x81, 0x80), H702ATimerSlot(4, 12, 1, 0x80)]
+    memory = 0
+
+    async def read_slots(_):
+        return tuple(slots)
+
+    async def set_slot(_, index, slot):
+        writes.append(("timer", index, slot))
+        if restore_succeeds or slot.minute != 12:
+            slots[index] = slot
+
+    async def read_memory(_):
+        return memory
+
+    async def set_memory(_, value):
+        nonlocal memory
+        writes.append(("memory", value))
+        memory = value
+
+    monkeypatch.setattr(H702AClient, "read_timer_slots", read_slots, raising=False)
+    monkeypatch.setattr(H702AClient, "set_timer_slot", set_slot, raising=False)
+    monkeypatch.setattr(
+        H702AClient, "read_power_memory_mode", read_memory, raising=False
+    )
+    monkeypatch.setattr(H702AClient, "set_power_memory_mode", set_memory, raising=False)
+
+    if not restore_succeeds:
+        with pytest.raises(RuntimeError, match="restoration"):
+            run_async(verify_h702a_ble.exercise_settings(device))
+        assert all(write[0] == "timer" for write in writes)
+        return
+
+    assert run_async(verify_h702a_ble.exercise_settings(device)) == {
+        "timer slot": True,
+        "timer restore": True,
+        "power memory": True,
+        "power memory restore": True,
+    }
+    assert writes == [
+        ("timer", 1, H702ATimerSlot(4, 13, 1, 0x80)),
+        ("timer", 1, H702ATimerSlot(4, 12, 1, 0x80)),
+        ("memory", 1),
+        ("memory", 0),
+    ]

@@ -21,7 +21,7 @@ from ..protocol import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
 
     from ..device import DiscoveredDevice, GattConnection
     from .h702a_effects import H702ADiyEffect, H702AMusicMode, H702AScene
@@ -154,6 +154,11 @@ class H702ATimerSlot:
     flags: int
     repeat_mask: int
 
+    @property
+    def enabled(self) -> bool:
+        """Return the timer enable bit shared by the captured slot writes."""
+        return bool(self.flags & 0x80)
+
 
 @dataclass(frozen=True, slots=True)
 class H702AState:
@@ -264,6 +269,48 @@ class H702AClient:
         )
         return frame[3]
 
+    async def set_power_memory_mode(self, mode: int, *, timeout: float = 5.0) -> None:
+        """Write power-memory mode code 0 or 1 and wait for acknowledgement."""
+        if type(mode) is not int or mode not in (0, 1):
+            raise ValueError("H702A power-memory mode must be 0 or 1")
+        await self._exchange(
+            build_command_packet(0x41, bytes((0x02, mode))),
+            lambda frame: frame.startswith(b"\x33\x41\x00"),
+            timeout,
+        )
+
+    async def read_timer_slots(
+        self, *, timeout: float = 5.0
+    ) -> tuple[H702ATimerSlot, ...]:
+        """Query the four numbered timer slots directly."""
+        frame = await self._exchange(
+            build_packet(0xAA, 0x23, b"\xff"),
+            lambda reply: reply.startswith(b"\xaa\x23\xff"),
+            timeout,
+        )
+        slots = _decode_timer_slots(frame[2:-1])
+        self._state = replace(self._state, timer_slots=slots)
+        return slots
+
+    async def set_timer_slot(
+        self, index: int, slot: H702ATimerSlot, *, timeout: float = 5.0
+    ) -> None:
+        """Write a zero-based timer slot. Preserve the raw action and repeat fields."""
+        if type(index) is not int or not 0 <= index < 4:
+            raise ValueError("H702A timer slot index must be 0 through 3")
+        fields = (slot.flags, slot.hour, slot.minute, slot.repeat_mask)
+        limits = (0xFF, 23, 59, 0xFF)
+        if any(
+            type(value) is not int or not 0 <= value <= limit
+            for value, limit in zip(fields, limits, strict=True)
+        ):
+            raise ValueError("invalid H702A timer slot fields")
+        await self._exchange(
+            build_command_packet(0x23, bytes((index, *fields))),
+            lambda frame: frame.startswith(b"\x33\x23\x00"),
+            timeout,
+        )
+
     async def set_power(self, enabled: bool, *, timeout: float = 5.0) -> None:
         """Set whole-string power and wait for the command acknowledgement."""
         await self._exchange(
@@ -301,15 +348,33 @@ class H702AClient:
         self, red: int, green: int, blue: int, *, timeout: float = 5.0
     ) -> None:
         """Set whole-string RGB using the bulb mask for this link."""
+        await self._set_color(self._rgb_color(red, green, blue), timeout)
+
+    async def set_bulbs_rgb(
+        self,
+        indices: Sequence[int],
+        red: int,
+        green: int,
+        blue: int,
+        *,
+        timeout: float = 5.0,
+    ) -> None:
+        """Set the color of selected zero-based bulb positions in one write."""
+        selected = tuple(indices)
+        if not selected or any(
+            type(index) is not int or index < 0 for index in selected
+        ):
+            raise ValueError("select at least one nonnegative H702A bulb index")
+        await self._set_color(self._rgb_color(red, green, blue), timeout, selected)
+
+    @staticmethod
+    def _rgb_color(red: int, green: int, blue: int) -> bytes:
         channels = (red, green, blue)
         if any(
-            isinstance(channel, bool)
-            or not isinstance(channel, int)
-            or not 0 <= channel <= 255
-            for channel in channels
+            type(channel) is not int or not 0 <= channel <= 255 for channel in channels
         ):
             raise ValueError("RGB channels must be integers from 0 to 255")
-        await self._set_color(bytes(channels) + bytes(5), timeout)
+        return bytes(channels) + bytes(5)
 
     async def set_color_temperature(self, kelvin: int, *, timeout: float = 5.0) -> None:
         """Set whole-string white at a Govee Home 100 K slider step."""
@@ -321,13 +386,22 @@ class H702AClient:
         tint = _KELVIN_TINTS[start : start + 3]
         await self._set_color(bytes(3) + kelvin.to_bytes(2, "big") + tint, timeout)
 
-    async def _set_color(self, color: bytes, timeout: float) -> None:
+    async def _set_color(
+        self, color: bytes, timeout: float, indices: tuple[int, ...] | None = None
+    ) -> None:
         async with self._operation(timeout) as transport:
             count = self._state.bulb_count
             if count is None:
                 count = await self._read_bulb_count(transport)
-            mask = ((1 << count) - 1).to_bytes(7, "little")
-            frame = build_command_packet(0x05, b"\x15\x01" + color + mask)
+            if indices is None:
+                mask = (1 << count) - 1
+            else:
+                if max(indices) >= count:
+                    raise ValueError("selected H702A bulb index exceeds the live count")
+                mask = sum(1 << index for index in set(indices))
+            frame = build_command_packet(
+                0x05, b"\x15\x01" + color + mask.to_bytes(7, "little")
+            )
             await self._request(
                 transport, frame, lambda reply: reply.startswith(b"\x33\x05\x00")
             )
@@ -342,10 +416,12 @@ class H702AClient:
         await self._apply_effect(effect.frames(), b"\xa3\x04\x00", timeout)
 
     async def set_music_mode(
-        self, mode: H702AMusicMode, *, timeout: float = 5.0
+        self, mode: H702AMusicMode, *, sensitivity: int = 99, timeout: float = 5.0
     ) -> None:
-        """Activate a captured H702A Rhythm or Sway music preset."""
-        await self._apply_effect(mode.frames(), b"\xa3\x41\x9b", timeout)
+        """Select Rhythm with adjustable sensitivity or the captured Sway preset."""
+        await self._apply_effect(
+            mode.frames(sensitivity=sensitivity), b"\xa3\x41\x9b", timeout
+        )
 
     async def _apply_effect(
         self, frames: tuple[bytes, ...], upload_ack: bytes, timeout: float
@@ -496,6 +572,15 @@ class H702AClient:
             raise ValueError("timeout must be finite positive seconds")
 
 
+def _decode_timer_slots(value: bytes | bytearray) -> tuple[H702ATimerSlot, ...]:
+    return tuple(
+        H702ATimerSlot(hour, minute, flags, repeat)
+        for flags, hour, minute, repeat in zip(
+            value[1::4], value[2::4], value[3::4], value[4::4], strict=True
+        )
+    )
+
+
 class _StatusBurst:
     """Collect one AC 03 response without exposing a partial status stream."""
 
@@ -557,12 +642,7 @@ class _StatusBurst:
             elif tag == 0x07 and len(value) == 17 and value[0] == 0x10:
                 firmware = ".".join(f"{part:02d}" for part in value[9:12])
             elif tag == 0x23 and len(value) == 17 and value[0] == 0xFF:
-                timer_slots = tuple(
-                    H702ATimerSlot(hour, minute, flags, repeat)
-                    for flags, hour, minute, repeat in zip(
-                        value[1::4], value[2::4], value[3::4], value[4::4], strict=True
-                    )
-                )
+                timer_slots = _decode_timer_slots(value)
             elif tag == 0xA5 and len(value) > 1 and (len(value) - 1) % 4 == 0:
                 records = []
                 for index in range(1, len(value), 4):

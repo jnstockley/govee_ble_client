@@ -17,6 +17,7 @@ import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from .account import GoveeAccountCredentials, GoveeAccountLogin
 from .device import ConnectionStrategy, DiscoveredDevice, GattConnection
 from .encryption import GoveeAesRc4V1
 from .profiles import (
@@ -65,6 +66,8 @@ __all__ = [
     "DeviceFilter",
     "DiscoveredDevice",
     "GattConnection",
+    "GoveeAccountCredentials",
+    "GoveeAccountLogin",
     "GoveeAesRc4V1",
     "GoveeNotification",
     "GoveeScanner",

@@ -20,3 +20,11 @@ class UnsupportedDeviceError(GoveeBLEError):
 
 class NotificationBufferOverflowError(GoveeBLEError, BufferError):
     """Notification storage filled; reconnect to recover a coherent session."""
+
+
+class GoveeAccountLoginError(GoveeBLEError):
+    """Govee Home sign-in, email verification, or token refresh failed."""
+
+
+class GoveeVerificationRequiredError(GoveeAccountLoginError):
+    """Govee Home requires a valid email verification code to sign in."""

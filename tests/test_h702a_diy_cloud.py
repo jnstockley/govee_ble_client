@@ -13,7 +13,7 @@ from govee_ble_client import (
     H702ADiySyncError,
     fetch_h702a_diy_scenes,
 )
-from govee_ble_client.profiles import h702a_diy_cloud as cloud
+from govee_ble_client import _cloud_http as cloud
 
 
 def test_absent_credentials_do_not_use_network(monkeypatch, run_async):

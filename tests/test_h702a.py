@@ -483,17 +483,31 @@ def test_scene_upload_failure_prevents_activation(encrypted_session, run_async):
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected_mode", "expected_effect", "expected_rgb"),
+    (
+        "mode",
+        "expected_mode",
+        "expected_effect",
+        "expected_rgb",
+        "expected_sensitivity",
+    ),
     [
-        (bytes.fromhex("15010000"), 0x15, None, (255, 127, 0)),
-        (bytes.fromhex("1501000d48"), 0x15, None, (255, 127, 0)),
-        (bytes.fromhex("0aec00"), 0x0A, 0x00EC, None),
-        (bytes.fromhex("044037"), 0x04, 14144, None),
-        (bytes.fromhex("139b63"), 0x13, 0x9B, None),
+        (bytes.fromhex("15010000"), 0x15, None, (255, 127, 0), None),
+        (bytes.fromhex("1501000d48"), 0x15, None, (255, 127, 0), None),
+        (bytes.fromhex("0aec00"), 0x0A, 0x00EC, None, None),
+        (bytes.fromhex("044037"), 0x04, 14144, None, None),
+        (bytes.fromhex("139b63"), 0x13, 0x9B, None, None),
+        (bytes.fromhex("1303170000ff0000"), 0x13, 3, None, 23),
+        (bytes.fromhex("1303560000ff0000"), 0x13, 3, None, 86),
     ],
 )
 def test_readback_distinguishes_active_mode_from_saved_rgb(
-    encrypted_session, run_async, mode, expected_mode, expected_effect, expected_rgb
+    encrypted_session,
+    run_async,
+    mode,
+    expected_mode,
+    expected_effect,
+    expected_rgb,
+    expected_sensitivity,
 ):
     from govee_ble_client import build_packet
 
@@ -525,6 +539,7 @@ def test_readback_distinguishes_active_mode_from_saved_rgb(
                 expected_effect,
                 expected_rgb,
             )
+            assert state.music_sensitivity == expected_sensitivity
             assert state.firmware_version == "01.02.17"
             assert state.color_temperature_kelvin is None
 
@@ -835,3 +850,94 @@ def test_rhythm_sensitivity_matches_two_captured_values(
             assert (await connection.transports[0].writes.get()).hex() == expected
 
     run_async(check())
+
+
+def test_sleep_and_wake_queries_decode_app_observed_fields(
+    encrypted_session, run_async
+):
+    async def check():
+        light, connection = encrypted_session()
+        replies = {
+            0x11: "aa11001e0f0f00ff320000000000000000000068",
+            0x12: "aa12ff640000800a00ffae5400000000000000ac",
+        }
+
+        async def reply(transport, request):
+            assert request[:2] == bytes((0xAA, request[1]))
+            transport.replies.put_nowait(bytes.fromhex(replies[request[1]]))
+
+        connection.on_write = reply
+        async with light:
+            sleep = await light.read_sleep_settings()
+            assert (
+                sleep.enable_code,
+                sleep.start_brightness_percent,
+                sleep.duration_minutes,
+                sleep.remaining_minutes,
+            ) == (0, 30, 15, 15)
+            assert sleep.default_light_code == 0
+            assert sleep.rgb == (255, 50, 0)
+            wake = await light.read_wake_settings()
+            assert (
+                wake.enable_code,
+                wake.end_brightness_percent,
+                wake.hour,
+                wake.minute,
+                wake.repeat_mask,
+                wake.duration_minutes,
+            ) == (255, 100, 0, 0, 128, 10)
+            assert wake.default_light_code == 0
+            assert wake.rgb == (255, 174, 84)
+            assert (
+                light.state.sleep_settings == sleep
+                and light.state.wake_settings == wake
+            )
+
+    run_async(check())
+
+
+def test_selected_bulb_brightness_uses_the_hardware_verified_masked_frame(
+    encrypted_session, run_async
+):
+    from govee_ble_client import build_packet
+
+    async def check():
+        light, connection = encrypted_session()
+
+        async def reply(transport, request):
+            if request[:2] == b"\xaa\x40":
+                transport.replies.put_nowait(build_packet(0xAA, 0x40, b"\x00\x0f\x0f"))
+            elif request[:2] == b"\x33\x05":
+                transport.replies.put_nowait(build_packet(0x33, 0x05))
+
+        connection.on_write = reply
+        async with light:
+            await light.set_bulbs_brightness((0,), 42)
+            writes = connection.transports[0].writes
+            assert (await writes.get())[:2] == b"\xaa\x40"
+            assert (
+                await writes.get()
+            ).hex() == "330515022a01000000000000000000000000000a"
+            for indices, level in (((), 42), ((15,), 42), ((0,), 0), ((0,), True)):
+                with pytest.raises(ValueError):
+                    await light.set_bulbs_brightness(indices, level)
+            assert writes.empty()
+
+    run_async(check())
+
+
+def test_added_state_fields_do_not_shift_existing_positional_arguments():
+    from govee_ble_client import H702AState
+
+    state = H702AState(True, 100, None, None, None, 15, 4, 22, "01.02.17", (), ())
+    assert state.firmware_version == "01.02.17"
+    assert state.bulbs == ()
+    assert state.timer_slots == ()
+    assert state.music_sensitivity is None
+
+
+def test_incomplete_sleep_temperature_does_not_publish_a_kelvin_value():
+    from govee_ble_client.profiles.h702a import _decode_sleep
+
+    settings = _decode_sleep(bytes.fromhex("001e0f0f000000000d"))
+    assert settings.color_temperature_kelvin is None

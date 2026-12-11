@@ -127,6 +127,14 @@ def test_effect_verifier_restores_preexisting_diy(fake_h702a, run_async, monkeyp
                     for index, bulb in enumerate(state.bulbs)
                 )
 
+            async def set_bulbs_brightness(self, indices, percent):
+                state.bulbs = tuple(
+                    replace(bulb, brightness_percent=percent)
+                    if index in indices
+                    else bulb
+                    for index, bulb in enumerate(state.bulbs)
+                )
+
             async def set_color_temperature(self, kelvin):
                 state.stored_rgb = state.rgb = {
                     3400: (255, 198, 130),
@@ -156,7 +164,7 @@ def test_effect_verifier_restores_preexisting_diy(fake_h702a, run_async, monkeyp
             device, (H702AScene("Rainbow", 22, 0, b""),), diy
         )
     )
-    assert len(report) == 11
+    assert len(report) == 12
     assert all(report.values())
     assert writes[-1] == 236
 
@@ -217,7 +225,12 @@ def test_extended_readback_check_treats_power_memory_zero_as_a_value(
     fake_h702a, run_async, monkeypatch
 ):
     from examples.verify_h702a_ble import H702AClient
-    from govee_ble_client import H702ABulbState, H702ATimerSlot
+    from govee_ble_client import (
+        H702ABulbState,
+        H702ASleepSettings,
+        H702ATimerSlot,
+        H702AWakeSettings,
+    )
 
     device, state, writes, _ = fake_h702a
     state.bulbs = (H702ABulbState((1, 2, 3), 100),) * 15
@@ -235,10 +248,26 @@ def test_extended_readback_check_treats_power_memory_zero_as_a_value(
 
     monkeypatch.setattr(H702AClient, "read_timer_slots", read_slots, raising=False)
 
+    state.sleep_settings = H702ASleepSettings(1, 30, 15, 8, 0, (255, 50, 0), None)
+    state.wake_settings = H702AWakeSettings(
+        255, 100, 0, 0, 128, 10, 0, (255, 174, 84), None
+    )
+
+    async def read_sleep(_):
+        return H702ASleepSettings(1, 30, 15, 7, 0, (255, 50, 0), None)
+
+    async def read_wake(_):
+        return state.wake_settings
+
+    monkeypatch.setattr(H702AClient, "read_sleep_settings", read_sleep, raising=False)
+    monkeypatch.setattr(H702AClient, "read_wake_settings", read_wake, raising=False)
+
     assert run_async(verify_h702a_ble.check_readbacks(device)) == {
         "bulb records": True,
         "timer slots": True,
         "power memory record": True,
+        "sleep settings": True,
+        "wake settings": True,
     }
     assert writes == []
 
@@ -295,3 +324,70 @@ def test_settings_verifier_mutates_only_disabled_slot_and_restores_exact_values(
         ("memory", 1),
         ("memory", 0),
     ]
+
+
+def test_rhythm_verifier_checks_both_sensitivities_and_restores_active_value(
+    fake_h702a, run_async, monkeypatch
+):
+    from examples.verify_h702a_ble import H702AClient
+    from govee_ble_client import H702AMusicMode
+
+    device, state, writes, _ = fake_h702a
+    state.mode_code, state.effect_code, state.music_sensitivity = 0x13, 3, 57
+
+    async def set_mode(_, mode, *, sensitivity):
+        assert mode is H702AMusicMode.RHYTHM
+        writes.append(sensitivity)
+        state.music_sensitivity = sensitivity
+
+    monkeypatch.setattr(H702AClient, "set_music_mode", set_mode, raising=False)
+    assert run_async(verify_h702a_ble.exercise_rhythm_sensitivity(device)) == {
+        "Rhythm sensitivity 23": True,
+        "Rhythm sensitivity 86": True,
+        "Rhythm sensitivity restore": True,
+    }
+    assert writes == [23, 86, 57]
+
+
+def test_rhythm_verification_never_replays_a_timed_out_baseline_write(
+    fake_h702a, run_async, monkeypatch
+):
+    from examples.verify_h702a_ble import H702AClient
+
+    device, state, writes, _ = fake_h702a
+    state.mode_code, state.effect_code, state.music_sensitivity = 0x13, 3, 23
+
+    async def timeout(_, mode, *, sensitivity):
+        writes.append(sensitivity)
+        raise TimeoutError("delivery uncertain")
+
+    monkeypatch.setattr(H702AClient, "set_music_mode", timeout, raising=False)
+    with pytest.raises(TimeoutError, match="delivery uncertain"):
+        run_async(verify_h702a_ble.exercise_rhythm_sensitivity(device))
+    assert writes == [86]
+
+
+def test_rhythm_verifier_sends_no_restore_write_after_failed_readback(
+    fake_h702a, run_async, monkeypatch
+):
+    from examples.verify_h702a_ble import H702AClient
+
+    device, state, writes, _ = fake_h702a
+    state.mode_code, state.effect_code, state.music_sensitivity = 0x13, 3, 23
+
+    async def timeout(_, mode, *, sensitivity):
+        writes.append(sensitivity)
+        raise TimeoutError("delivery uncertain")
+
+    start = verify_h702a_ble.inspect
+
+    async def read(target):
+        if writes:
+            raise TimeoutError("restore read unavailable")
+        return await start(target)
+
+    monkeypatch.setattr(verify_h702a_ble, "inspect", read)
+    monkeypatch.setattr(H702AClient, "set_music_mode", timeout, raising=False)
+    with pytest.raises(TimeoutError, match="restore read unavailable"):
+        run_async(verify_h702a_ble.exercise_rhythm_sensitivity(device))
+    assert writes == [86]

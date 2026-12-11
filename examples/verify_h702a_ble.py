@@ -60,12 +60,19 @@ async def check_readbacks(device: DiscoveredDevice) -> dict[str, bool]:
         state = await light.read_state()
         slots = await light.read_timer_slots()
         await light.read_power_memory_mode()
+        sleep = await light.read_sleep_settings()
+        wake = await light.read_wake_settings()
+    initial_sleep = state.sleep_settings
     return {
         "bulb records": state.bulbs is not None
         and len(state.bulbs) == state.bulb_count
         and all(bulb.brightness_percent is not None for bulb in state.bulbs),
         "timer slots": len(slots) == 4,
         "power memory record": True,
+        "sleep settings": initial_sleep is not None
+        and replace(sleep, remaining_minutes=initial_sleep.remaining_minutes)
+        == initial_sleep,
+        "wake settings": wake == state.wake_settings,
     }
 
 
@@ -165,6 +172,75 @@ async def exercise_settings(device: DiscoveredDevice) -> dict[str, bool]:
     }
 
 
+async def exercise_rhythm_sensitivity(device: DiscoveredDevice) -> dict[str, bool]:
+    """Verify two Rhythm settings and restore the initially reported sensitivity."""
+    initial = await inspect(device)
+    original = initial.music_sensitivity
+    if (initial.mode_code, initial.effect_code) != (0x13, 3) or not original:
+        raise RuntimeError("Start in Rhythm with a reported, restorable sensitivity")
+    results = {}
+    try:
+        for value in (23, 86):
+            if value == original:
+                results[f"Rhythm sensitivity {value}"] = True
+                continue
+
+            async def set_level(light: H702AClient, level=value) -> None:
+                await light.set_music_mode(H702AMusicMode.RHYTHM, sensitivity=level)
+
+            await _write(device, set_level)
+            state = await inspect(device)
+            results[f"Rhythm sensitivity {value}"] = state.music_sensitivity == value
+    finally:
+        restored = await inspect(device)
+        if (restored.mode_code, restored.effect_code) != (
+            0x13,
+            3,
+        ) or restored.music_sensitivity is None:
+            raise RuntimeError(
+                "Current Rhythm sensitivity could not be verified for restoration"
+            )
+        if restored.music_sensitivity != original:
+            await _write(
+                device,
+                lambda light: light.set_music_mode(
+                    H702AMusicMode.RHYTHM, sensitivity=original
+                ),
+            )
+            restored = await inspect(device)
+        if restored.music_sensitivity != original:
+            raise RuntimeError(
+                "Could not verify restoration of the original Rhythm sensitivity"
+            )
+    results["Rhythm sensitivity restore"] = True
+    return results
+
+
+async def _exercise_bulb_brightness(device: DiscoveredDevice, index: int) -> bool:
+    original = (await inspect(device)).bulbs
+    if original is None or not original[index].brightness_percent:
+        return False
+    level = original[index].brightness_percent
+    changed = 42 if level != 42 else 57
+    try:
+        await _write(
+            device, lambda light: light.set_bulbs_brightness((index,), changed)
+        )
+        readback = (await inspect(device)).bulbs
+        expected = (
+            original[:index]
+            + (replace(original[index], brightness_percent=changed),)
+            + original[index + 1 :]
+        )
+        return readback == expected
+    finally:
+        await _write(device, lambda light: light.set_bulbs_brightness((index,), level))
+        if (await inspect(device)).bulbs != original:
+            raise RuntimeError(
+                "Could not verify restoration of the selected bulb brightness"
+            )
+
+
 async def exercise_effects(
     device: DiscoveredDevice,
     scenes: tuple[H702AScene, ...],
@@ -208,6 +284,9 @@ async def exercise_effects(
                 for index, bulb in enumerate(bulbs)
             )
             results["selected bulb RGB"] = changed_bulbs == expected
+            results["selected bulb brightness"] = await _exercise_bulb_brightness(
+                device, 0
+            )
 
         for kelvin, tint in ((3400, (255, 198, 130)), (4000, (255, 213, 161))):
 
@@ -325,8 +404,12 @@ async def _run(args: argparse.Namespace) -> int:
         for record, passed in report.items():
             print(f"{record}: {'pass' if passed else 'fail'}")
         return 0 if all(report.values()) else 1
-    if args.settings:
-        report = await exercise_settings(devices[0])
+    if args.settings or args.rhythm:
+        report = (
+            await exercise_settings(devices[0])
+            if args.settings
+            else await exercise_rhythm_sensitivity(devices[0])
+        )
         for case, passed in report.items():
             print(f"{case}: {'pass' if passed else 'fail'}")
         return 0 if all(report.values()) else 1
@@ -381,6 +464,11 @@ def main() -> int:
         "--check-readbacks",
         action="store_true",
         help="Check bulb records, timer slots, and power-memory readback without changing settings.",
+    )
+    acceptance.add_argument(
+        "--rhythm",
+        action="store_true",
+        help="Check Rhythm sensitivities 23 and 86 and restore the active Rhythm setting.",
     )
     acceptance.add_argument(
         "--settings",

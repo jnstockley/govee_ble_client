@@ -212,11 +212,13 @@ The client owns the encrypted subscription and has one internal receiver.
 | `read_power_memory_mode(*, timeout=5.0)` | Read the raw settings-page mode code |
 | `set_power_memory_mode(mode, *, timeout=5.0)` | Write a captured mode code, 0 or 1 |
 | `read_timer_slots(*, timeout=5.0)` | Read all four timer slots |
+| `read_sleep_settings(*, timeout=5.0)`, `read_wake_settings(*, timeout=5.0)` | Read the device's Sleep and Wake transition settings |
 | `set_timer_slot(index, slot, *, timeout=5.0)` | Write zero-based slot 0–3 using `H702ATimerSlot` |
 | `set_power(enabled, *, timeout=5.0)` | Send an on/off write and wait for acknowledgement |
 | `set_brightness(percent, *, timeout=5.0)` | Set a whole-string percentage from 1 to 100 |
 | `set_rgb(red, green, blue, *, timeout=5.0)` | Set whole-string RGB using channels from 0 to 255 |
 | `set_bulbs_rgb(indices, red, green, blue, *, timeout=5.0)` | Set the same RGB on selected zero-based bulb positions in one write |
+| `set_bulbs_brightness(indices, percent, *, timeout=5.0)` | Set brightness from 1 to 100 on selected zero-based bulb positions |
 | `set_color_temperature(kelvin, *, timeout=5.0)` | Set a white temperature from 2700 to 6500 K in 100 K steps |
 | `apply_scene(scene, *, timeout=5.0)` | Activate a supported `H702AScene` from caller-supplied catalog data |
 | `apply_diy(effect, *, timeout=5.0)` | Play the caller-supplied `H702ADiyEffect(code, parameters)` |
@@ -232,7 +234,9 @@ instantaneous emitted colors. `timer_slots` contains four `H702ATimerSlot`
 records when the status response includes the all-slots record. A timer
 slot retains its raw `flags` and `repeat_mask` so an existing setting can be
 restored exactly. Its `enabled` property reflects flag bit `0x80`; the API
-does not assign weekday or action labels to the other bits. The tested firmware reports the RGB tint for white
+does not assign weekday or action labels to the other bits. The richer Sleep and Wake records preserve their raw enable and
+default-light codes. While Rhythm is active, `music_sensitivity` reports
+the sensitivity byte returned by the device. The tested firmware reports the RGB tint for white
 temperature. `color_temperature_kelvin` stays unknown when the reply carries
 only the tint. The client never turns an acknowledgement into observed state.
 

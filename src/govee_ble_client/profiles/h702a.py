@@ -118,13 +118,17 @@ class H702AProfile:
     @staticmethod
     def build_brightness_command(percent: int) -> bytes:
         """Encode whole-string brightness as an integer percentage."""
+        return build_command_packet(0x04, H702AProfile._brightness_byte(percent))
+
+    @staticmethod
+    def _brightness_byte(percent: int) -> bytes:
         if (
             isinstance(percent, bool)
             or not isinstance(percent, int)
             or not 1 <= percent <= 100
         ):
             raise ValueError("brightness must be an integer from 1 to 100 percent")
-        return build_command_packet(0x04, bytes((percent,)))
+        return bytes((percent,))
 
     @staticmethod
     def parse_power_reply(frame: bytes) -> bool | None:
@@ -161,6 +165,34 @@ class H702ATimerSlot:
 
 
 @dataclass(frozen=True, slots=True)
+class H702ASleepSettings:
+    """The device's sleep transition settings as reported over BLE."""
+
+    enable_code: int
+    start_brightness_percent: int
+    duration_minutes: int
+    remaining_minutes: int
+    default_light_code: int
+    rgb: tuple[int, int, int] | None
+    color_temperature_kelvin: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class H702AWakeSettings:
+    """The device's wake transition settings as reported over BLE."""
+
+    enable_code: int
+    end_brightness_percent: int
+    hour: int
+    minute: int
+    repeat_mask: int
+    duration_minutes: int
+    default_light_code: int
+    rgb: tuple[int, int, int] | None
+    color_temperature_kelvin: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class H702AState:
     """Latest observed H702A values. Missing fields have no observation."""
 
@@ -175,6 +207,9 @@ class H702AState:
     firmware_version: str | None = None
     bulbs: tuple[H702ABulbState, ...] | None = None
     timer_slots: tuple[H702ATimerSlot, ...] | None = None
+    music_sensitivity: int | None = None
+    sleep_settings: H702ASleepSettings | None = None
+    wake_settings: H702AWakeSettings | None = None
 
 
 class H702AClient:
@@ -292,6 +327,28 @@ class H702AClient:
         self._state = replace(self._state, timer_slots=slots)
         return slots
 
+    async def read_sleep_settings(self, *, timeout: float = 5.0) -> H702ASleepSettings:
+        """Read the sleep transition record used by the app timer page."""
+        frame = await self._exchange(
+            build_query_packet(0x11),
+            lambda reply: reply.startswith(b"\xaa\x11"),
+            timeout,
+        )
+        value = _decode_sleep(frame[2:-1])
+        self._state = replace(self._state, sleep_settings=value)
+        return value
+
+    async def read_wake_settings(self, *, timeout: float = 5.0) -> H702AWakeSettings:
+        """Read the wake transition record used by the app timer page."""
+        frame = await self._exchange(
+            build_query_packet(0x12),
+            lambda reply: reply.startswith(b"\xaa\x12"),
+            timeout,
+        )
+        value = _decode_wake(frame[2:-1])
+        self._state = replace(self._state, wake_settings=value)
+        return value
+
     async def set_timer_slot(
         self, index: int, slot: H702ATimerSlot, *, timeout: float = 5.0
     ) -> None:
@@ -348,7 +405,9 @@ class H702AClient:
         self, red: int, green: int, blue: int, *, timeout: float = 5.0
     ) -> None:
         """Set whole-string RGB using the bulb mask for this link."""
-        await self._set_color(self._rgb_color(red, green, blue), timeout)
+        await self._set_bulb_values(
+            b"\x15\x01" + self._rgb_color(red, green, blue), timeout
+        )
 
     async def set_bulbs_rgb(
         self,
@@ -360,18 +419,39 @@ class H702AClient:
         timeout: float = 5.0,
     ) -> None:
         """Set the color of selected zero-based bulb positions in one write."""
+        await self._set_bulb_values(
+            b"\x15\x01" + self._rgb_color(red, green, blue),
+            timeout,
+            self._selected_bulbs(indices),
+        )
+
+    async def set_bulbs_brightness(
+        self, indices: Sequence[int], percent: int, *, timeout: float = 5.0
+    ) -> None:
+        """Set the brightness of selected zero-based bulbs to 1–100 percent."""
+        await self._set_bulb_values(
+            b"\x15\x02" + self._profile._brightness_byte(percent),
+            timeout,
+            self._selected_bulbs(indices),
+        )
+
+    @staticmethod
+    def _selected_bulbs(indices: Sequence[int]) -> tuple[int, ...]:
         selected = tuple(indices)
         if not selected or any(
             type(index) is not int or index < 0 for index in selected
         ):
             raise ValueError("select at least one nonnegative H702A bulb index")
-        await self._set_color(self._rgb_color(red, green, blue), timeout, selected)
+        return selected
 
     @staticmethod
     def _rgb_color(red: int, green: int, blue: int) -> bytes:
         channels = (red, green, blue)
         if any(
-            type(channel) is not int or not 0 <= channel <= 255 for channel in channels
+            isinstance(channel, bool)
+            or not isinstance(channel, int)
+            or not 0 <= channel <= 255
+            for channel in channels
         ):
             raise ValueError("RGB channels must be integers from 0 to 255")
         return bytes(channels) + bytes(5)
@@ -384,10 +464,12 @@ class H702AClient:
             )
         start = (kelvin - 2700) // 100 * 3
         tint = _KELVIN_TINTS[start : start + 3]
-        await self._set_color(bytes(3) + kelvin.to_bytes(2, "big") + tint, timeout)
+        await self._set_bulb_values(
+            b"\x15\x01" + bytes(3) + kelvin.to_bytes(2, "big") + tint, timeout
+        )
 
-    async def _set_color(
-        self, color: bytes, timeout: float, indices: tuple[int, ...] | None = None
+    async def _set_bulb_values(
+        self, payload: bytes, timeout: float, indices: tuple[int, ...] | None = None
     ) -> None:
         async with self._operation(timeout) as transport:
             count = self._state.bulb_count
@@ -399,9 +481,7 @@ class H702AClient:
                 if max(indices) >= count:
                     raise ValueError("selected H702A bulb index exceeds the live count")
                 mask = sum(1 << index for index in set(indices))
-            frame = build_command_packet(
-                0x05, b"\x15\x01" + color + mask.to_bytes(7, "little")
-            )
+            frame = build_command_packet(0x05, payload + mask.to_bytes(7, "little"))
             await self._request(
                 transport, frame, lambda reply: reply.startswith(b"\x33\x05\x00")
             )
@@ -572,6 +652,32 @@ class H702AClient:
             raise ValueError("timeout must be finite positive seconds")
 
 
+def _transition_color(
+    value: bytes | bytearray,
+) -> tuple[tuple[int, int, int] | None, int | None]:
+    red, green, blue = value[:3]
+    kelvin = int.from_bytes(value[3:5], "big")
+    if (red, green, blue) == (0, 0, 0) and len(value) >= 5 and 2700 <= kelvin <= 6500:
+        return None, kelvin
+    return (red, green, blue), None
+
+
+def _decode_sleep(value: bytes | bytearray) -> H702ASleepSettings:
+    enabled, brightness, duration, remaining, default_light = value[:5]
+    rgb, kelvin = _transition_color(value[5:])
+    return H702ASleepSettings(
+        enabled, brightness, duration, remaining, default_light, rgb, kelvin
+    )
+
+
+def _decode_wake(value: bytes | bytearray) -> H702AWakeSettings:
+    enabled, brightness, hour, minute, repeat, duration, default_light = value[:7]
+    rgb, kelvin = _transition_color(value[7:])
+    return H702AWakeSettings(
+        enabled, brightness, hour, minute, repeat, duration, default_light, rgb, kelvin
+    )
+
+
 def _decode_timer_slots(value: bytes | bytearray) -> tuple[H702ATimerSlot, ...]:
     return tuple(
         H702ATimerSlot(hour, minute, flags, repeat)
@@ -623,6 +729,8 @@ class _StatusBurst:
         firmware = state.firmware_version
         mode = b""
         timer_slots = None
+        sleep_settings = state.sleep_settings
+        wake_settings = state.wake_settings
         sections: dict[int, tuple[H702ABulbState, ...]] = {}
         while offset < len(self._body):
             if offset + 2 > len(self._body):
@@ -641,6 +749,10 @@ class _StatusBurst:
                 mode = bytes(value)
             elif tag == 0x07 and len(value) == 17 and value[0] == 0x10:
                 firmware = ".".join(f"{part:02d}" for part in value[9:12])
+            elif tag == 0x11 and len(value) >= 8:
+                sleep_settings = _decode_sleep(value)
+            elif tag == 0x12 and len(value) >= 10:
+                wake_settings = _decode_wake(value)
             elif tag == 0x23 and len(value) == 17 and value[0] == 0xFF:
                 timer_slots = _decode_timer_slots(value)
             elif tag == 0xA5 and len(value) > 1 and (len(value) - 1) % 4 == 0:
@@ -656,6 +768,7 @@ class _StatusBurst:
 
         mode_code = mode[0] if mode else None
         effect_code = None
+        music_sensitivity = None
         bulbs = (
             self._ordered_bulbs(sections, state.bulb_count)
             if state.bulb_count is not None
@@ -667,18 +780,23 @@ class _StatusBurst:
             effect_code = int.from_bytes(mode[1:3], "little")
         elif mode_code == 0x13 and len(mode) >= 2:
             effect_code = mode[1]
+            if effect_code == 3 and len(mode) >= 3 and mode[2] <= 100:
+                music_sensitivity = mode[2]
         return replace(
             state,
             power_state=power,
             brightness_percent=brightness,
             mode_code=mode_code,
             effect_code=effect_code,
+            music_sensitivity=music_sensitivity,
             rgb=stored_rgb if mode_code == 0x15 else None,
             stored_rgb=stored_rgb,
             color_temperature_kelvin=None,
             firmware_version=firmware,
             bulbs=bulbs,
             timer_slots=timer_slots,
+            sleep_settings=sleep_settings,
+            wake_settings=wake_settings,
         )
 
     @staticmethod

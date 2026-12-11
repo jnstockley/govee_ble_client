@@ -53,12 +53,12 @@ to map the raw codes to their app labels.
 | App feature | H702A library status and next evidence |
 | --- | --- |
 | Power, brightness, whole-string RGB and white temperature | Live-verified. Firmware reported the RGB tint for white-temperature writes. |
-| Per-bulb color and brightness | The second capture shows single-bulb mask `01 00` and noncontiguous mask `02 40` in the RGB command. The A5 records provide saved brightness per bulb. Individual brightness writes need separate evidence. |
-| Built-in scenes | Rainbow and Joyful passed live. The second capture matches all 109 catalog bytes of Wave, the version 0 RGBIC case. Its upload uses the same A3 channel as Joyful. Adjustable scene speed needs an isolated change. |
-| Music | Rhythm and Sway selection passed live. The second capture records Rhythm sensitivity writes with values 23 and 86 using the same parameter position. Other effects, microphone source, and phone audio streaming require additional app evidence. |
+| Per-bulb color and brightness | The second capture shows single-bulb mask `01 00` and noncontiguous mask `02 40` in the RGB command. A live `33 05 15 02` masked brightness write changed the selected bulb only. A5 readback confirmed saved color and brightness, with neighbors preserved. |
+| Built-in scenes | Rainbow and Joyful passed live. The second capture matches all 109 catalog bytes of Wave, the version 0 RGBIC case. Its upload uses the same A3 channel as Joyful, and the device reported Wave after a fresh connection. Adjustable speed needs a labelled H702A sample. A related H617A implementation rewrites the timing bytes using the catalog speed table. |
+| Music | Rhythm and Sway selection passed live. The second capture records Rhythm sensitivity writes with values 23 and 86 using the same parameter position. During live testing, the status mode record returned both values after reconnecting. Other effects, microphone source, and phone audio streaming require additional app evidence. |
 | DIY and snapshots | Saved-effect playback passed for two imported effects. Creating and editing effects, retrieving personal presets, and any app or account workflow need separate evidence. |
-| Timers | `AA 23 FF` reads four slots. Captured slot 0 writes use `33 23 00 81 17 11 80` and `33 23 00 01 17 11 80` for the same 23:17 record. Bit `0x80` changes with enable. Action and repeat bits are preserved. Sleep and wake-up settings need their own write evidence. |
-| Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. The second trace contains `33 41 02 01` and `33 41 02 00` plus acknowledgements. Both captured codes are exposed without assigning UI labels. |
+| Timers | `AA 23 FF` reads four slots. Captured slot 0 writes use `33 23 00 81 17 11 80` and `33 23 00 01 17 11 80` for the same 23:17 record. Bit `0x80` changes with enable. Action and repeat bits are preserved. A disabled slot changed and restored successfully on hardware. Direct Sleep and Wake reads (`AA 11` and `AA 12`) matched startup status. Their setters need separate app evidence. |
+| Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. The second trace contains `33 41 02 01` and `33 41 02 00` plus acknowledgements. Both captured codes passed a live write and reconnect readback. Their app labels still need confirmation. |
 | DreamView, provisioning, Matter, app automations | Govee advertises features beyond single-device lighting control. Identify which actions require a phone, other devices, a network, or an account before designing library support. Preserve local BLE for basic control. |
 
 Govee documents scenes, DIY creation, scheduling, and DreamView for the
@@ -72,10 +72,12 @@ and is a starting point for interpreting the raw records.
 - [Review with Govee Home screenshots](https://techbit.pt/en/govee-smart-outdoor-s14-bulb-string-lights-2-review/)
 - [govee-ble-local protocol reference](https://pypi.org/project/govee-ble-local/)
 - [govee-ble-local model notes](https://data.safetycli.com/packages/pypi/govee-ble-local/changelog?page=1)
+- [H617A scene timing implementation](https://github.com/algrym/govee-ble-h617a#scene-speed-control)
 
 Run `PYTHONPATH=src python examples/verify_h702a_ble.py --check-readbacks` to
-check the new records over BLE without changing a setting. The readbacks and new write frames were checked offline against the updated
-capture. A fresh library-driven hardware run for these additions is pending.
+check the records over BLE without changing a setting. With Rhythm already
+active, `--rhythm` checks sensitivities 23 and 86 through fresh connections
+and restores the previously reported value.
 
 ## H7126 air purifier
 

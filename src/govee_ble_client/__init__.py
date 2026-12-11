@@ -20,6 +20,9 @@ from pathlib import Path
 from .device import ConnectionStrategy, DiscoveredDevice, GattConnection
 from .encryption import GoveeAesRc4V1
 from .profiles import (
+    H702AClient,
+    H702AProfile,
+    H702AState,
     H5179Notification,
     H5179Profile,
     H7102Client,
@@ -54,6 +57,9 @@ __all__ = [
     "GoveeAesRc4V1",
     "GoveeNotification",
     "GoveeScanner",
+    "H702AClient",
+    "H702AProfile",
+    "H702AState",
     "H5179Notification",
     "H5179Profile",
     "H7102Client",

@@ -252,6 +252,8 @@ For Wave (scene code 14074), `await light.apply_scene(scene.with_speed(0))`
 uploads app speed step 0. Steps 1 and 2 also work, and step 1 is the catalog
 default. The controller reports the active scene code after reconnecting.
 The built-in catalog and personal DIY data are supplied by the caller.
+When a DIY is active, `read_state()` reports its code through `effect_code`.
+The controller's personal DIY inventory has no verified BLE read method.
 
 Phone Mic callers supply 8-bit RGB values computed from their own audio
 source. Await each write on the active encrypted connection. The app sends

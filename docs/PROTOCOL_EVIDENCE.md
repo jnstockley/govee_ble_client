@@ -70,6 +70,17 @@ to map the raw codes to their app labels.
 | Settings | The settings-page query `AA 41` returned selector `02` and mode `00`. The second trace contains `33 41 02 01` and `33 41 02 00` plus acknowledgements. Both captured codes passed a live write and reconnect readback. Their app labels still need confirmation. |
 | DreamView, provisioning, Matter, app automations | Govee advertises features beyond single-device lighting control. Identify which actions require a phone, other devices, a network, or an account before designing library support. Preserve local BLE for basic control. |
 
+In all five captures, none of the H702A-to-phone replies included the four
+known preset names, the Default group name, or the captured animation
+payloads. All 13 `AA A3` replies had zero-filled payloads. The reassembled
+`AC 03` startup status reports one active mode and its effect code when
+applicable. The `AB` startup reads have the same reply layout across the
+captures, and the direct ATT read is for the device name (`2A00`).
+In the fifth capture, each of the four selections starts with a phone-to-light
+`A3` upload before activation. The light returns upload and activation
+acknowledgements. This establishes the direction of the captured preset data.
+Whether another controller query can enumerate presets remains unknown.
+
 Govee documents scenes, DIY creation, scheduling, and DreamView for the
 H702A family. Its manual also documents phone pairing and Matter setup.
 The app review shows the timer and two microphone sources. The protocol

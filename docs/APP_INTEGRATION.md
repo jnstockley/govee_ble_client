@@ -121,7 +121,8 @@ For an optional cloud DIY list, pass the application's configured credential
 to [`fetch_h702a_diy_scenes`](API.md#optional-h702a-cloud-diy-catalog). Passing
 no credentials skips the request. To check the catalog independently from BLE,
 use `examples/verify_h702a_ble.py --list-cloud-diy DEVICE_ID` with either
-`GOVEE_API_KEY` or `GOVEE_ACCOUNT_TOKEN` in the environment. The account option
+`GOVEE_API_KEY` or `GOVEE_ACCOUNT_TOKEN` in the environment. Run
+`--list-cloud-diy` without the ID argument to use `GOVEE_DEVICE_ID`. The account option
 also accepts `GOVEE_CLIENT_ID` when available. The example prints scene names; the
 library returns the metadata and any animation fields supplied by Govee.
 

@@ -563,12 +563,12 @@ async def _run(args: argparse.Namespace) -> int:
     if args.list_cloud_diy is not None:
         try:
             scenes = await fetch_h702a_diy_scenes(
-                args.list_cloud_diy,
+                args.list_cloud_diy or getenv("GOVEE_DEVICE_ID"),
                 api_key=getenv("GOVEE_API_KEY"),
                 account_token=getenv("GOVEE_ACCOUNT_TOKEN"),
                 client_id=getenv("GOVEE_CLIENT_ID"),
             )
-        except (H702ADiySyncError, TimeoutError) as error:
+        except (H702ADiySyncError, TimeoutError, ValueError) as error:
             print(str(error) or "Govee DIY request timed out.")
             return 1
         if scenes is None:
@@ -681,8 +681,10 @@ def main() -> int:
     acceptance = parser.add_mutually_exclusive_group()
     acceptance.add_argument(
         "--list-cloud-diy",
+        nargs="?",
+        const="",
         metavar="DEVICE_ID",
-        help="List DIY names from Govee using explicitly configured credentials.",
+        help="List cloud DIY names. Defaults to GOVEE_DEVICE_ID when no ID is given.",
     )
     acceptance.add_argument(
         "--list-diy",

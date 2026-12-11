@@ -500,3 +500,31 @@ def test_named_diy_playback_checks_active_code(
     apply_diy.assert_awaited_once()
     assert apply_diy.await_args.args[0].code == 21
     assert ("Active DIY" in capsys.readouterr().out) is (active_code == 21)
+
+
+@pytest.mark.parametrize("explicit_id", (None, "argument-device"))
+def test_cloud_diy_uses_device_id_from_environment_if_omitted(
+    monkeypatch, capsys, explicit_id
+):
+    import sys
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("GOVEE_DEVICE_ID", "env-device")
+    monkeypatch.setenv("GOVEE_API_KEY", "example-key")
+    monkeypatch.delenv("GOVEE_ACCOUNT_TOKEN", raising=False)
+    monkeypatch.delenv("GOVEE_CLIENT_ID", raising=False)
+    fetch = AsyncMock(return_value=())
+    monkeypatch.setattr(verify_h702a_ble, "fetch_h702a_diy_scenes", fetch)
+    argv = ["verify", "--list-cloud-diy"]
+    if explicit_id is not None:
+        argv.append(explicit_id)
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert verify_h702a_ble.main() == 0
+    fetch.assert_awaited_once_with(
+        explicit_id or "env-device",
+        api_key="example-key",
+        account_token=None,
+        client_id=None,
+    )
+    assert capsys.readouterr().out == ""

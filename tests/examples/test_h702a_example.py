@@ -424,3 +424,79 @@ def test_transition_restores_only_after_observing_target(
     else:
         assert run_async(check)
         assert writes == [target, original]
+
+
+def test_diy_listing_and_invalid_name_need_no_bluetooth(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    from base64 import b64encode
+
+    path = tmp_path / "presets.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "group": "Default",
+                    "name": "July 4th",
+                    "code": 21,
+                    "parameters": b64encode(bytes(31)).decode(),
+                },
+                {"code": 236, "parameters": b64encode(bytes(31)).decode()},
+            ]
+        )
+    )
+
+    def no_scanner():
+        pytest.fail("Listing or an unknown name must not start Bluetooth")
+
+    monkeypatch.setattr(verify_h702a_ble, "GoveeScanner", no_scanner)
+    monkeypatch.setattr(sys, "argv", ["verify", "--diy-file", str(path), "--list-diy"])
+    assert verify_h702a_ble.main() == 0
+    assert capsys.readouterr().out.splitlines() == ["July 4th", "236"]
+
+    monkeypatch.setattr(
+        sys, "argv", ["verify", "--diy-file", str(path), "--apply-diy", "Missing"]
+    )
+    assert verify_h702a_ble.main() == 2
+    assert "Choose a unique name" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("active_code", (21, 236))
+def test_named_diy_playback_checks_active_code(
+    fake_h702a, tmp_path, monkeypatch, capsys, active_code
+):
+    import json
+    import sys
+    from base64 import b64encode
+    from unittest.mock import AsyncMock
+
+    device, state, _, _ = fake_h702a
+    state.mode_code, state.effect_code = 0x0A, active_code
+    path = tmp_path / "presets.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "July 4th",
+                    "code": 21,
+                    "parameters": b64encode(bytes(31)).decode(),
+                }
+            ]
+        )
+    )
+    apply_diy = AsyncMock()
+    monkeypatch.setattr(
+        verify_h702a_ble.H702AClient, "apply_diy", apply_diy, raising=False
+    )
+    monkeypatch.setattr(
+        verify_h702a_ble,
+        "GoveeScanner",
+        lambda: SimpleNamespace(scan=AsyncMock(return_value=[device])),
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["verify", "--diy-file", str(path), "--apply-diy", "July 4th"]
+    )
+    assert verify_h702a_ble.main() == (0 if active_code == 21 else 1)
+    apply_diy.assert_awaited_once()
+    assert apply_diy.await_args.args[0].code == 21
+    assert ("Active DIY" in capsys.readouterr().out) is (active_code == 21)

@@ -543,7 +543,34 @@ async def exercise_phone_mic(device: DiscoveredDevice) -> dict[str, bool]:
     }
 
 
+def _load_diy(path: Path) -> tuple[tuple[str, H702ADiyEffect], ...]:
+    entries = []
+    for record in json.loads(path.read_text()):
+        effect = H702ADiyEffect(
+            record["code"], b64decode(record["parameters"], validate=True)
+        )
+        name = record.get("name", str(effect.code))
+        if not isinstance(name, str) or not name:
+            raise ValueError("DIY preset name must be a nonempty string")
+        entries.append((name, effect))
+    return tuple(entries)
+
+
 async def _run(args: argparse.Namespace) -> int:
+    diy = _load_diy(args.diy_file) if args.diy_file else ()
+    if args.list_diy:
+        for name, _ in diy:
+            print(name)
+        return 0
+    selected_diy = None
+    if args.apply_diy is not None:
+        matches = [effect for name, effect in diy if name == args.apply_diy]
+        if len(matches) != 1:
+            print("Choose a unique name from --list-diy.")
+            return 2
+        selected_diy = matches[0]
+        selected_diy.frames()
+
     selector = args.address.casefold() if args.address else None
     devices = await GoveeScanner().scan(
         timeout=args.scan_seconds,
@@ -560,6 +587,15 @@ async def _run(args: argparse.Namespace) -> int:
     if len(devices) > 1:
         print(f"Found {len(devices)} H702As. Select one with --address.")
         return 2
+    if selected_diy is not None:
+        device = devices[0]
+        await _write(device, lambda light: light.apply_diy(selected_diy))
+        observed = await inspect(device)
+        if (observed.mode_code, observed.effect_code) != (0x0A, selected_diy.code):
+            print("The selected DIY did not match the device's active effect.")
+            return 1
+        print(f"Active DIY {args.apply_diy}")
+        return 0
     if args.check_readbacks:
         report = await check_readbacks(devices[0])
         for record, passed in report.items():
@@ -593,14 +629,7 @@ async def _run(args: argparse.Namespace) -> int:
                     )
                     if scene.name in ("Rainbow", "Joyful", "Wave")
                 )
-            diy_effects = ()
-            if args.diy_file:
-                diy_effects = tuple(
-                    H702ADiyEffect(
-                        effect["code"], b64decode(effect["parameters"], validate=True)
-                    )
-                    for effect in json.loads(args.diy_file.read_text())
-                )
+            diy_effects = tuple(effect for _, effect in diy)
             if args.wave_speed:
                 wave = next((scene for scene in scenes if scene.code == 14074), None)
                 if wave is None:
@@ -630,6 +659,16 @@ def main() -> int:
         "--diy-file", type=Path, help="Local JSON array of code and Base64 parameters."
     )
     acceptance = parser.add_mutually_exclusive_group()
+    acceptance.add_argument(
+        "--list-diy",
+        action="store_true",
+        help="List names from --diy-file without connecting.",
+    )
+    acceptance.add_argument(
+        "--apply-diy",
+        metavar="NAME",
+        help="Play a named preset from --diy-file and check the active DIY.",
+    )
     acceptance.add_argument(
         "--check-readbacks",
         action="store_true",
@@ -670,7 +709,10 @@ def main() -> int:
         action="store_true",
         help="Temporarily change power and brightness, then restore observed settings.",
     )
-    return asyncio.run(_run(parser.parse_args()))
+    args = parser.parse_args()
+    if (args.list_diy or args.apply_diy is not None) and args.diy_file is None:
+        parser.error("--list-diy and --apply-diy require --diy-file")
+    return asyncio.run(_run(args))
 
 
 if __name__ == "__main__":

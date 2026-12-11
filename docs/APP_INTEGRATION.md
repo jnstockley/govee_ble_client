@@ -126,6 +126,52 @@ use `examples/verify_h702a_ble.py --list-cloud-diy DEVICE_ID` with either
 also accepts `GOVEE_CLIENT_ID` when available. The example prints scene names; the
 library returns the metadata and any animation fields supplied by Govee.
 
+### Sign in to Govee Home
+
+Apps can offer Govee Home sign-in as an optional setup step for the cloud DIY
+list. The same list accepts a manually supplied token and client ID.
+
+```python
+from govee_ble_client import GoveeAccountLogin, fetch_h702a_diy_scenes
+from govee_ble_client.exceptions import GoveeVerificationRequiredError
+
+
+async def load_cloud_diy(device_id, email, password, prompt_for_code):
+    login = GoveeAccountLogin()
+    try:
+        credentials = await login.login(email, password)
+    except GoveeVerificationRequiredError:
+        await login.request_verification(email)
+        code = await prompt_for_code()
+        credentials = await login.login(email, password, code=code)
+
+    return await fetch_h702a_diy_scenes(
+        device_id,
+        account_token=credentials.account_token,
+        client_id=credentials.client_id,
+    )
+```
+
+If the user already has a code for a known client ID, initialize
+`GoveeAccountLogin(client_id=client_id)` and pass `code` on the first
+`login()` call. To reuse an active session, pass its token and client ID
+directly to `fetch_h702a_diy_scenes()`.
+
+If you have a refresh token, you can renew the session with the saved client
+ID and current access token.
+
+```python
+login = GoveeAccountLogin(client_id=saved_client_id)
+credentials = await login.refresh(
+    saved_refresh_token,
+    account_token=saved_account_token,
+)
+```
+
+Save the returned access and refresh tokens together for the next request.
+See the [refresh API](API.md#refresh-an-account-token) for how to handle
+sessions that Govee will only renew through sign-in.
+
 ## Read H7102 state without counting replies
 
 The client owns encryption and notification parsing; your app owns the GATT

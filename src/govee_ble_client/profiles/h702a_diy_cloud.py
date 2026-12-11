@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
-from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
 from uuid import uuid4
 
+from .._cloud_http import request_json
 from ..exceptions import GoveeBLEError
 
 _DEVELOPER_URL = "https://openapi.api.govee.com/router/api/v1/device/diy-scenes"
 _ACCOUNT_URL = "https://app2.govee.com/appsku/v1/diys/groups-diys"
-_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 class H702ADiySyncError(GoveeBLEError):
@@ -84,37 +82,12 @@ async def fetch_h702a_diy_scenes(
             _DEVELOPER_URL, data=json.dumps(body).encode("utf-8"), headers=headers
         )
 
-    async with asyncio.timeout(timeout):
-        document = await asyncio.to_thread(_request_json, request, timeout)
+    document = await request_json(request, timeout, "DIY", H702ADiySyncError)
     if token:
         _check_status(document.get("status", 200))
         return _account_scenes(document.get("data"))
     _check_status(document.get("code"))
     return _developer_scenes(document.get("payload"))
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _request_json(request: Request, timeout: float) -> Mapping[str, object]:
-    try:
-        with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
-            data = response.read(_MAX_RESPONSE_BYTES + 1)
-    except HTTPError as error:
-        status = error.code
-        error.close()
-        raise H702ADiySyncError(f"Govee DIY request failed (HTTP {status})") from None
-    except (OSError, ValueError):
-        raise H702ADiySyncError("Could not reach Govee for DIY sync") from None
-    if len(data) > _MAX_RESPONSE_BYTES:
-        raise H702ADiySyncError("Govee DIY response exceeded the size limit")
-    try:
-        document = json.loads(data)
-    except ValueError:
-        raise H702ADiySyncError("Govee DIY response was not valid JSON") from None
-    return _object(document)
 
 
 def _check_status(status: object) -> None:

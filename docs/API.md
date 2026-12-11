@@ -264,6 +264,45 @@ After an uncertain command, reconnect the caller-owned GATT link before
 starting a new H702A session. Callers can observe `state` without consuming
 the client's replies. No command is replayed automatically.
 
+## Optional Govee Home sign-in
+
+`GoveeAccountLogin(*, client_id=None, timeout=10.0)` uses one client ID for
+every request. Provide a saved ID to reuse it, or omit it to generate a UUID.
+Constructing the object performs no I/O.
+
+- `await login.login(email, password, code=code)` returns
+  `GoveeAccountCredentials` with `account_token` and `client_id`. The account
+  token is a Govee Home app access token. Omit `code` for the initial sign-in.
+  When Govee supplies them, the result also includes `refresh_token` and
+  `expires_at`, a Unix timestamp in seconds. Keep the tokens with the matching
+  client ID.
+- If Govee replies that it needs a valid email code, `login()` raises
+  `GoveeVerificationRequiredError`. Call
+  `await login.request_verification(email)` to send a code, then call
+  `login()` again on the same object with the code as a string.
+- Import the verification exception and its base class
+  `GoveeAccountLoginError` from `govee_ble_client.exceptions`. The base
+  class covers rejected requests and invalid replies. Each request has its
+  own deadline and may raise `TimeoutError`.
+
+### Refresh an account token
+
+Call `await login.refresh(refresh_token, account_token=account_token)` with
+the saved refresh token and matching client ID. Pass the current access token
+when available. The refresh request uses the saved tokens and client ID and
+requires no password or email code.
+
+On success, save the returned credential bundle together. Govee rotates the
+refresh token, so the next refresh uses the replacement. Run one refresh at a
+time per saved session.
+[goveetl refresh implementation](https://github.com/jwmoss/goveetl/blob/v1.4.0/internal/govee/app.go#L126-L154)
+
+If the session has no refresh token or Govee rejects it, sign in again with
+the saved client ID and complete email verification if prompted. The
+`goveetl` maintainers observed a 401 from Govee when refreshing a session
+created through email verification.
+[goveetl v1.4.0 README](https://github.com/jwmoss/goveetl/blob/v1.4.0/README.md#app-session-and-mqtt)
+
 ## Optional H702A cloud DIY catalog
 
 Call `fetch_h702a_diy_scenes(device_id, *, api_key=None, account_token=None,
@@ -278,8 +317,9 @@ a catalog with no scenes.
   [Govee DIY Scene API](https://developer.govee.com/reference/get-light-scene)
 - A Govee Home account access token reads the app's catalog and retains the
   group, app DIY code, and animation fields when Govee supplies them. Pass the
-  token's matching `client_id` if available. The account route takes precedence
-  if both credentials are supplied.
+  token's matching `client_id` if available. Supply these values manually or
+  obtain them with `GoveeAccountLogin`. The account route takes precedence if
+  both credentials are supplied.
   [Account DIY request and response parser](https://github.com/lasswellt/govee-homeassistant/blob/main/custom_components/govee/api/auth.py)
 
 The account API stores animations in `effect_str` or `opcode_base64`. Those

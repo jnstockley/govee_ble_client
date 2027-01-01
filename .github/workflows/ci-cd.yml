@@ -20,61 +20,21 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    steps:
-      - name: Step 1 - Checkout
-        uses: actions/checkout@v7
-
-      - name: Step 2 - Setup Python
-
-        uses: actions/setup-python@v7
-        with:
-          check-latest: true
-
-      - name: Step 3 - Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Step 4 - Install External Linters
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y yamllint shellcheck shfmt
-
-      - name: Step 5 - Install Packages
-        run: uv sync --frozen
-
-      - name: Step 6 - Run Linters
-        run: ./scripts/lint.sh
-
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Step 1 - Checkout
-        uses: actions/checkout@v7
-
-      - name: Step 2 - Setup Python
-        uses: actions/setup-python@v7
-        with:
-          check-latest: true
-
-      - name: Step 3 - Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Step 4 - Install Packages
-        run: uv sync --frozen
-
-      - name: Step 5 - Run Tests
-        run: |
-          export PYTHONPATH=src/:$PYTHONPATH
-          mkdir -p logs/
-          uv run pytest --cov=govee_ble_client --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
-      - name: Step 6 - Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+  ci:
+    # yamllint disable-line rule:line-length
+    uses: jnstockley/devops/.github/workflows/ci-cd.yml@55916f5984901e55f0d9c811ecd09a4bdb59fff5
+    permissions:
+      contents: read
+    with:
+      lint-command: ./scripts/lint.sh
+      test-command: >-
+        uv run pytest --cov=govee_ble_client
+        --cov-branch --cov-report=xml --junitxml=junit.xml
+        -o junit_family=legacy
+      build-python: false
+      build-docker: false
+    secrets:
+      codecov-token: ${{ secrets.CODECOV_TOKEN }}
 
   python-compatibility:
     name: Python ${{ matrix.python-version }}
@@ -137,8 +97,7 @@ jobs:
   build-release:
     if: github.event_name == 'release'
     needs:
-      - lint
-      - test
+      - ci
       - python-compatibility
       - dependency-compatibility
     name: Build release distributions

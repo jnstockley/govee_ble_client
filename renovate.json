@@ -1,9 +1,10 @@
 {
-  "extends": [
-    "config:recommended",
-    "abandonments:recommended"
-  ],
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>jnstockley/devops//renovate/default",
+    "github>jnstockley/devops//renovate/actions",
+    "github>jnstockley/devops//renovate/python"
+  ],
   "assignees": [
     "jnstockley"
   ],
